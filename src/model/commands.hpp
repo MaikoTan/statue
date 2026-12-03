@@ -16,6 +16,22 @@ enum class ToolType {
     Mosaic,
 };
 
+// 线条虚线样式
+enum class LineDash {
+    Solid,
+    Dashed,
+    DashDot,
+    Dotted,
+};
+
+// 线段箭头样式
+enum class ArrowStyle {
+    None,
+    Single,
+    Double,
+    Open,
+};
+
 struct ColorRGBA {
     double r = 1.0;
     double g = 0.22;
@@ -40,6 +56,8 @@ struct DrawCommand {
     double font_size = 18.0;
     int mosaic_block_size = 12;
     bool filled = false;
+    LineDash line_dash = LineDash::Solid;
+    ArrowStyle arrow_style = ArrowStyle::None;
 };
 
 }  // namespace statue::model

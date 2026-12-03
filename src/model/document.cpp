@@ -7,8 +7,64 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 namespace statue::model {
+
+namespace {
+
+void apply_line_dash(const Cairo::RefPtr<Cairo::Context>& cr, LineDash dash, double lw) {
+    const double u = std::max(2.0, lw);
+    switch (dash) {
+        case LineDash::Solid:
+            cr->unset_dash();
+            break;
+        case LineDash::Dashed:
+            cr->set_dash(std::vector<double>{u * 3.0, u * 2.0}, 0.0);
+            break;
+        case LineDash::DashDot:
+            cr->set_dash(std::vector<double>{u * 3.5, u * 1.5, u * 0.8, u * 1.5}, 0.0);
+            break;
+        case LineDash::Dotted:
+            cr->set_dash(std::vector<double>{u * 0.6, u * 1.8}, 0.0);
+            break;
+    }
+}
+
+void draw_arrow_head(const Cairo::RefPtr<Cairo::Context>& cr,
+                     double tip_x,
+                     double tip_y,
+                     double angle,
+                     double lw,
+                     bool open_style) {
+    const double head_len = std::max(12.0, lw * 4.2);
+    const double head_angle = 0.45;
+    const double p1x = tip_x - head_len * std::cos(angle - head_angle);
+    const double p1y = tip_y - head_len * std::sin(angle - head_angle);
+    const double p2x = tip_x - head_len * std::cos(angle + head_angle);
+    const double p2y = tip_y - head_len * std::sin(angle + head_angle);
+
+    cr->save();
+    cr->unset_dash();
+    if (open_style) {
+        cr->set_line_width(lw);
+        cr->set_line_cap(Cairo::Context::LineCap::ROUND);
+        cr->set_line_join(Cairo::Context::LineJoin::ROUND);
+        cr->move_to(p1x, p1y);
+        cr->line_to(tip_x, tip_y);
+        cr->line_to(p2x, p2y);
+        cr->stroke();
+    } else {
+        cr->move_to(tip_x, tip_y);
+        cr->line_to(p1x, p1y);
+        cr->line_to(p2x, p2y);
+        cr->close_path();
+        cr->fill();
+    }
+    cr->restore();
+}
+
+}  // namespace
 
 ScreenshotDocument::ScreenshotDocument(Cairo::RefPtr<Cairo::ImageSurface> original)
     : original_(std::move(original)) {
@@ -87,14 +143,17 @@ void ScreenshotDocument::render_command(const Cairo::RefPtr<Cairo::Context>& cr,
 
     switch (cmd.type) {
         case ToolType::Rect:
+            cr->save();
             cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
             cr->rectangle(x1, y1, w, h);
             if (cmd.filled) {
                 cr->fill();
             } else {
                 cr->set_line_width(cmd.line_width);
+                apply_line_dash(cr, cmd.line_dash, cmd.line_width);
                 cr->stroke();
             }
+            cr->restore();
             break;
 
         case ToolType::Ellipse: {
@@ -110,22 +169,20 @@ void ScreenshotDocument::render_command(const Cairo::RefPtr<Cairo::Context>& cr,
             if (cmd.filled) {
                 cr->fill();
             } else {
+                cr->save();
                 cr->set_line_width(cmd.line_width);
+                apply_line_dash(cr, cmd.line_dash, cmd.line_width);
                 cr->stroke();
+                cr->restore();
             }
             break;
         }
 
         case ToolType::Line:
-            cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
-            cr->set_line_width(cmd.line_width);
-            cr->set_line_cap(Cairo::Context::LineCap::ROUND);
-            cr->move_to(cmd.start.x, cmd.start.y);
-            cr->line_to(cmd.end.x, cmd.end.y);
-            cr->stroke();
-            break;
-
         case ToolType::Arrow: {
+            const ArrowStyle arrow = (cmd.type == ToolType::Arrow && cmd.arrow_style == ArrowStyle::None)
+                                         ? ArrowStyle::Single
+                                         : cmd.arrow_style;
             const double dx = cmd.end.x - cmd.start.x;
             const double dy = cmd.end.y - cmd.start.y;
             const double len = std::hypot(dx, dy);
@@ -134,43 +191,58 @@ void ScreenshotDocument::render_command(const Cairo::RefPtr<Cairo::Context>& cr,
             }
             const double angle = std::atan2(dy, dx);
             const double head_len = std::max(12.0, cmd.line_width * 4.2);
-            const double head_angle = 0.45;  // ~26 度
+            const double trim = (arrow == ArrowStyle::Single || arrow == ArrowStyle::Double)
+                                    ? (head_len * 0.65)
+                                    : 0.0;
+            const double sx = (arrow == ArrowStyle::Double)
+                                  ? (cmd.start.x + std::cos(angle) * trim)
+                                  : cmd.start.x;
+            const double sy = (arrow == ArrowStyle::Double)
+                                  ? (cmd.start.y + std::sin(angle) * trim)
+                                  : cmd.start.y;
+            const double ex = (arrow == ArrowStyle::Single || arrow == ArrowStyle::Double)
+                                  ? (cmd.end.x - std::cos(angle) * trim)
+                                  : cmd.end.x;
+            const double ey = (arrow == ArrowStyle::Single || arrow == ArrowStyle::Double)
+                                  ? (cmd.end.y - std::sin(angle) * trim)
+                                  : cmd.end.y;
 
-            // 线身略微缩短至箭头底边，避免钝头凸出
-            const double shaft_end_x = cmd.end.x - std::cos(angle) * (head_len * 0.65);
-            const double shaft_end_y = cmd.end.y - std::sin(angle) * (head_len * 0.65);
-
+            cr->save();
             cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
             cr->set_line_width(cmd.line_width);
             cr->set_line_cap(Cairo::Context::LineCap::ROUND);
-            cr->move_to(cmd.start.x, cmd.start.y);
-            cr->line_to(shaft_end_x, shaft_end_y);
+            apply_line_dash(cr, cmd.line_dash, cmd.line_width);
+            cr->move_to(sx, sy);
+            cr->line_to(ex, ey);
             cr->stroke();
+            cr->restore();
 
-            // 实心三角形箭头
-            const double p1x = cmd.end.x - head_len * std::cos(angle - head_angle);
-            const double p1y = cmd.end.y - head_len * std::sin(angle - head_angle);
-            const double p2x = cmd.end.x - head_len * std::cos(angle + head_angle);
-            const double p2y = cmd.end.y - head_len * std::sin(angle + head_angle);
-            cr->move_to(cmd.end.x, cmd.end.y);
-            cr->line_to(p1x, p1y);
-            cr->line_to(p2x, p2y);
-            cr->close_path();
-            cr->fill();
+            cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
+            if (arrow == ArrowStyle::Single) {
+                draw_arrow_head(cr, cmd.end.x, cmd.end.y, angle, cmd.line_width, false);
+            } else if (arrow == ArrowStyle::Open) {
+                draw_arrow_head(cr, cmd.end.x, cmd.end.y, angle, cmd.line_width, true);
+            } else if (arrow == ArrowStyle::Double) {
+                draw_arrow_head(cr, cmd.end.x, cmd.end.y, angle, cmd.line_width, false);
+                draw_arrow_head(cr, cmd.start.x, cmd.start.y, angle + M_PI, cmd.line_width, false);
+            }
             break;
         }
 
         case ToolType::Freehand:
             if (cmd.points.size() >= 2) {
+                cr->save();
                 cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
                 cr->set_line_width(cmd.line_width);
                 cr->set_line_cap(Cairo::Context::LineCap::ROUND);
                 cr->set_line_join(Cairo::Context::LineJoin::ROUND);
+                apply_line_dash(cr, cmd.line_dash, cmd.line_width);
                 cr->move_to(cmd.points[0].x, cmd.points[0].y);
                 for (std::size_t i = 1; i < cmd.points.size(); ++i) {
                     cr->line_to(cmd.points[i].x, cmd.points[i].y);
                 }
                 cr->stroke();
+                cr->restore();
             }
             break;
 
