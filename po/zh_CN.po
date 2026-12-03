@@ -18,8 +18,41 @@ msgstr "椭圆"
 msgid "Arrow"
 msgstr "箭头"
 
-msgid "Line"
-msgstr "直线"
+msgid "Line & Arrow"
+msgstr "线条与箭头"
+
+msgid "Size / Thickness"
+msgstr "粗细 / 大小"
+
+msgid "Solid"
+msgstr "实线"
+
+msgid "Dashed"
+msgstr "虚线"
+
+msgid "Dash-dot"
+msgstr "点画线"
+
+msgid "Dotted"
+msgstr "点线"
+
+msgid "Plain line"
+msgstr "无箭头"
+
+msgid "Double arrow"
+msgstr "双向箭头"
+
+msgid "Open arrow"
+msgstr "开放箭头"
+
+msgid "Custom color"
+msgstr "自定义颜色"
+
+msgid "Pick"
+msgstr "取色"
+
+msgid "Pick color from screen"
+msgstr "从屏幕取色"
 
 msgid "Pen"
 msgstr "画笔"

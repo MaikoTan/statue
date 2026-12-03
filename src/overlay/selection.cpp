@@ -73,6 +73,10 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
         finish_with(callbacks_.on_copy, true);
     };
     tcb.on_close = [this]() { cancel_selection(); };
+    tcb.on_request_eyedropper = [this]() {
+        eyedropper_active_ = true;
+        area_.set_cursor("crosshair");
+    };
 
     toolbar_ = Gtk::make_managed<AnnotationToolbar>(true, std::move(tcb));
     toolbar_->set_visible(false);
@@ -150,6 +154,10 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
     drag->signal_drag_begin().connect([this](double x, double y) {
         drag_start_x_ = x;
         drag_start_y_ = y;
+        if (eyedropper_active_) {
+            drag_mode_ = DragMode::None;
+            return;
+        }
 
         const auto active_tool = toolbar_->active_tool();
         if (active_tool == model::ToolType::Text && !selection_.is_empty() &&
@@ -167,6 +175,8 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             cmd.line_width = toolbar_->line_width();
             cmd.mosaic_block_size = toolbar_->mosaic_block_size();
             cmd.filled = toolbar_->filled();
+            cmd.line_dash = toolbar_->line_dash();
+            cmd.arrow_style = toolbar_->arrow_style();
             cmd.start = {(x - selection_.x) * scale_, (y - selection_.y) * scale_};
             cmd.end = cmd.start;
             if (*active_tool == model::ToolType::Freehand) {
@@ -321,7 +331,23 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
     auto click = Gtk::GestureClick::create();
     click->set_button(0);
     click->signal_pressed().connect([this, click_raw = click.get()](int, double x, double y) {
-        if (click_raw->get_current_button() == GDK_BUTTON_PRIMARY &&
+        const guint btn = click_raw->get_current_button();
+        if (eyedropper_active_ && btn == GDK_BUTTON_PRIMARY && snapshot_) {
+            snapshot_->flush();
+            const int px = std::clamp(static_cast<int>(std::lround(x * scale_)),
+                                      0, snapshot_->get_width() - 1);
+            const int py = std::clamp(static_cast<int>(std::lround(y * scale_)),
+                                      0, snapshot_->get_height() - 1);
+            const std::uint8_t* data = snapshot_->get_data();
+            if (data) {
+                const std::uint8_t* p = data + static_cast<std::size_t>(py) * snapshot_->get_stride() + px * 4;
+                toolbar_->set_custom_color({p[2] / 255.0, p[1] / 255.0, p[0] / 255.0, 1.0});
+            }
+            eyedropper_active_ = false;
+            update_cursor_shape(x, y);
+            return;
+        }
+        if (btn == GDK_BUTTON_PRIMARY &&
             toolbar_->active_tool() == model::ToolType::Text && !selection_.is_empty() &&
             point_in_selection(x, y)) {
             start_text_input(x, y);

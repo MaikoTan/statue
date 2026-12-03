@@ -145,6 +145,8 @@ EditorWindow::EditorWindow(Cairo::RefPtr<Cairo::ImageSurface> image,
         cmd.line_width = toolbar_->line_width();
         cmd.mosaic_block_size = toolbar_->mosaic_block_size();
         cmd.filled = toolbar_->filled();
+        cmd.line_dash = toolbar_->line_dash();
+        cmd.arrow_style = toolbar_->arrow_style();
         cmd.start = {x * scale_, y * scale_};
         cmd.end = cmd.start;
         if (*tool == model::ToolType::Freehand) {

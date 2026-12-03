@@ -2,14 +2,16 @@
 #include "util/i18n.hpp"
 
 #include <gtkmm/cssprovider.h>
-#include <gtkmm/drawingarea.h>
+#include <gtkmm/gesturedrag.h>
 #include <librsvg/rsvg.h>
 #include <pangomm/fontdescription.h>
 #include <pangomm/layout.h>
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 
 namespace statue::overlay {
@@ -54,15 +56,39 @@ const char* kToolbarCss = R"css(
     border: 2px solid #ffffff;
     background-color: rgba(255, 255, 255, 0.16);
 }
+#statue-sub-toolbar scale {
+    min-width: 78px;
+    padding: 0 4px;
+}
+#statue-sub-toolbar label.size-readout {
+    color: #cbd5e1;
+    font-size: 11px;
+    min-width: 32px;
+}
+#statue-color-popover contents {
+    background-color: rgba(24, 28, 36, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #eef2f8;
+}
+#statue-color-popover button {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 3px;
+    border-radius: 5px;
+    background: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+}
+#statue-color-popover button:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
 )css";
 
-constexpr std::array<model::ColorRGBA, 8> kPalette{{
-    {1.00, 0.22, 0.22, 1.0},  // 红
-    {1.00, 0.62, 0.10, 1.0},  // 橙
-    {1.00, 0.83, 0.16, 1.0},  // 黄
-    {0.18, 0.84, 0.45, 1.0},  // 绿
-    {0.12, 0.56, 1.00, 1.0},  // 蓝
-    {0.65, 0.37, 0.92, 1.0},  // 紫
+// 默认红色及常见高频颜色
+constexpr std::array<model::ColorRGBA, 6> kPalette{{
+    {0.94, 0.27, 0.27, 1.0},  // 红 (默认)
+    {0.98, 0.65, 0.15, 1.0},  // 橙
+    {0.18, 0.80, 0.44, 1.0},  // 绿
+    {0.20, 0.56, 0.98, 1.0},  // 蓝
     {0.96, 0.97, 0.99, 1.0},  // 白
     {0.12, 0.14, 0.18, 1.0},  // 黑
 }};
@@ -71,7 +97,6 @@ enum class IconKind {
     Move,
     Rect,
     Ellipse,
-    Arrow,
     Line,
     Pen,
     Highlight,
@@ -84,11 +109,9 @@ enum class IconKind {
     Save,
     Copy,
     Close,
-    SizeSmall,
-    SizeMedium,
-    SizeLarge,
     StyleOutline,
     StyleFill,
+    Eyedropper,
 };
 
 const char* icon_filename(IconKind kind) {
@@ -96,7 +119,6 @@ const char* icon_filename(IconKind kind) {
         case IconKind::Move: return "move.svg";
         case IconKind::Rect: return "rect.svg";
         case IconKind::Ellipse: return "ellipse.svg";
-        case IconKind::Arrow: return "arrow.svg";
         case IconKind::Line: return "line.svg";
         case IconKind::Pen: return "pen.svg";
         case IconKind::Highlight: return "highlight.svg";
@@ -111,8 +133,9 @@ const char* icon_filename(IconKind kind) {
         case IconKind::Close: return "close.svg";
         case IconKind::StyleOutline: return "style-outline.svg";
         case IconKind::StyleFill: return "style-fill.svg";
-        default: return nullptr;
+        case IconKind::Eyedropper: return "eyedropper.svg";
     }
+    return nullptr;
 }
 
 std::filesystem::path resolve_icon_path(const char* filename) {
@@ -144,18 +167,6 @@ Gtk::DrawingArea* make_icon(IconKind kind) {
 
     const std::filesystem::path svg_path = resolve_icon_path(icon_filename(kind));
     icon->set_draw_func([kind, svg_path](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
-        if (kind == IconKind::SizeSmall || kind == IconKind::SizeMedium ||
-            kind == IconKind::SizeLarge) {
-            const double cx = w * 0.5;
-            const double cy = h * 0.5;
-            const double r =
-                (kind == IconKind::SizeSmall) ? 2.2 : (kind == IconKind::SizeMedium ? 4.0 : 6.0);
-            cr->set_source_rgba(0.94, 0.96, 1.0, 1.0);
-            cr->arc(cx, cy, r, 0.0, 2.0 * M_PI);
-            cr->fill();
-            return;
-        }
-
         if (svg_path.empty()) {
             return;
         }
@@ -191,6 +202,178 @@ Gtk::DrawingArea* make_icon(IconKind kind) {
         cr->restore();
     });
     return icon;
+}
+
+void apply_line_dash(const Cairo::RefPtr<Cairo::Context>& cr, model::LineDash dash, double lw) {
+    const double u = std::max(2.0, lw);
+    switch (dash) {
+        case model::LineDash::Solid:
+            cr->unset_dash();
+            break;
+        case model::LineDash::Dashed:
+            cr->set_dash(std::vector<double>{u * 3.0, u * 2.0}, 0.0);
+            break;
+        case model::LineDash::DashDot:
+            cr->set_dash(std::vector<double>{u * 3.5, u * 1.5, u * 0.8, u * 1.5}, 0.0);
+            break;
+        case model::LineDash::Dotted:
+            cr->set_dash(std::vector<double>{u * 0.6, u * 1.8}, 0.0);
+            break;
+    }
+}
+
+void draw_arrow_head(const Cairo::RefPtr<Cairo::Context>& cr,
+                     double tip_x,
+                     double tip_y,
+                     double angle,
+                     double lw,
+                     bool open_style) {
+    const double head_len = std::max(12.0, lw * 4.2);
+    const double head_angle = 0.45;
+    const double p1x = tip_x - head_len * std::cos(angle - head_angle);
+    const double p1y = tip_y - head_len * std::sin(angle - head_angle);
+    const double p2x = tip_x - head_len * std::cos(angle + head_angle);
+    const double p2y = tip_y - head_len * std::sin(angle + head_angle);
+
+    cr->save();
+    cr->unset_dash();
+    if (open_style) {
+        cr->set_line_width(lw);
+        cr->set_line_cap(Cairo::Context::LineCap::ROUND);
+        cr->set_line_join(Cairo::Context::LineJoin::ROUND);
+        cr->move_to(p1x, p1y);
+        cr->line_to(tip_x, tip_y);
+        cr->line_to(p2x, p2y);
+        cr->stroke();
+    } else {
+        cr->move_to(tip_x, tip_y);
+        cr->line_to(p1x, p1y);
+        cr->line_to(p2x, p2y);
+        cr->close_path();
+        cr->fill();
+    }
+    cr->restore();
+}
+
+Gtk::DrawingArea* make_dash_preview(model::LineDash dash) {
+    auto* area = Gtk::make_managed<Gtk::DrawingArea>();
+    area->set_content_width(20);
+    area->set_content_height(16);
+    area->set_halign(Gtk::Align::CENTER);
+    area->set_valign(Gtk::Align::CENTER);
+    area->set_draw_func([dash](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+        cr->set_source_rgba(0.94, 0.96, 1.0, 1.0);
+        cr->set_line_width(2.0);
+        cr->set_line_cap(Cairo::Context::LineCap::ROUND);
+        switch (dash) {
+            case model::LineDash::Solid:
+                cr->unset_dash();
+                break;
+            case model::LineDash::Dashed:
+                cr->set_dash(std::vector<double>{4.5, 3.0}, 0.0);
+                break;
+            case model::LineDash::DashDot:
+                cr->set_dash(std::vector<double>{5.5, 2.2, 1.4, 2.2}, 0.0);
+                break;
+            case model::LineDash::Dotted:
+                cr->set_dash(std::vector<double>{1.2, 2.8}, 0.0);
+                break;
+        }
+        cr->move_to(2.0, h * 0.5);
+        cr->line_to(w - 2.0, h * 0.5);
+        cr->stroke();
+    });
+    return area;
+}
+
+Gtk::DrawingArea* make_arrow_preview(model::ArrowStyle style) {
+    auto* area = Gtk::make_managed<Gtk::DrawingArea>();
+    area->set_content_width(20);
+    area->set_content_height(16);
+    area->set_halign(Gtk::Align::CENTER);
+    area->set_valign(Gtk::Align::CENTER);
+    area->set_draw_func([style](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+        const double cy = h * 0.5;
+        const double sx = (style == model::ArrowStyle::Double) ? 5.5 : 2.5;
+        const double ex = (style == model::ArrowStyle::None)
+                              ? (w - 2.5)
+                              : (style == model::ArrowStyle::Open ? w - 3.0 : w - 5.5);
+
+        cr->set_source_rgba(0.94, 0.96, 1.0, 1.0);
+        cr->set_line_width(1.8);
+        cr->set_line_cap(Cairo::Context::LineCap::ROUND);
+        cr->move_to(sx, cy);
+        cr->line_to(ex, cy);
+        cr->stroke();
+
+        if (style == model::ArrowStyle::Single || style == model::ArrowStyle::Double) {
+            cr->move_to(w - 2.0, cy);
+            cr->line_to(w - 7.0, cy - 3.5);
+            cr->line_to(w - 7.0, cy + 3.5);
+            cr->close_path();
+            cr->fill();
+        }
+        if (style == model::ArrowStyle::Double) {
+            cr->move_to(2.0, cy);
+            cr->line_to(7.0, cy - 3.5);
+            cr->line_to(7.0, cy + 3.5);
+            cr->close_path();
+            cr->fill();
+        }
+        if (style == model::ArrowStyle::Open) {
+            cr->move_to(w - 7.0, cy - 3.8);
+            cr->line_to(w - 2.2, cy);
+            cr->line_to(w - 7.0, cy + 3.8);
+            cr->stroke();
+        }
+    });
+    return area;
+}
+
+void hsv_to_rgb(double h, double s, double v, double& r, double& g, double& b) {
+    h = std::fmod(std::fmod(h, 360.0) + 360.0, 360.0);
+    const double c = v * s;
+    const double x = c * (1.0 - std::abs(std::fmod(h / 60.0, 2.0) - 1.0));
+    const double m = v - c;
+    double r1 = 0.0, g1 = 0.0, b1 = 0.0;
+    if (h < 60.0) {
+        r1 = c; g1 = x;
+    } else if (h < 120.0) {
+        r1 = x; g1 = c;
+    } else if (h < 180.0) {
+        g1 = c; b1 = x;
+    } else if (h < 240.0) {
+        g1 = x; b1 = c;
+    } else if (h < 300.0) {
+        r1 = x; b1 = c;
+    } else {
+        r1 = c; b1 = x;
+    }
+    r = r1 + m;
+    g = g1 + m;
+    b = b1 + m;
+}
+
+void rgb_to_hsv(double r, double g, double b, double& h, double& s, double& v) {
+    const double cmax = std::max({r, g, b});
+    const double cmin = std::min({r, g, b});
+    const double delta = cmax - cmin;
+    v = cmax;
+    s = (cmax > 1e-6) ? (delta / cmax) : 0.0;
+    if (delta < 1e-6) {
+        h = 0.0;
+        return;
+    }
+    if (cmax == r) {
+        h = 60.0 * std::fmod((g - b) / delta, 6.0);
+    } else if (cmax == g) {
+        h = 60.0 * ((b - r) / delta + 2.0);
+    } else {
+        h = 60.0 * ((r - g) / delta + 4.0);
+    }
+    if (h < 0.0) {
+        h += 360.0;
+    }
 }
 
 void render_mosaic(const Cairo::RefPtr<Cairo::Context>& cr,
@@ -286,14 +469,17 @@ void render_draw_command(const Cairo::RefPtr<Cairo::Context>& cr,
 
     switch (cmd.type) {
         case model::ToolType::Rect:
+            cr->save();
             cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
             cr->rectangle(x1, y1, w, h);
             if (cmd.filled) {
                 cr->fill();
             } else {
                 cr->set_line_width(cmd.line_width);
+                apply_line_dash(cr, cmd.line_dash, cmd.line_width);
                 cr->stroke();
             }
+            cr->restore();
             break;
 
         case model::ToolType::Ellipse:
@@ -307,22 +493,21 @@ void render_draw_command(const Cairo::RefPtr<Cairo::Context>& cr,
                 if (cmd.filled) {
                     cr->fill();
                 } else {
+                    cr->save();
                     cr->set_line_width(cmd.line_width);
+                    apply_line_dash(cr, cmd.line_dash, cmd.line_width);
                     cr->stroke();
+                    cr->restore();
                 }
             }
             break;
 
         case model::ToolType::Line:
-            cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
-            cr->set_line_width(cmd.line_width);
-            cr->set_line_cap(Cairo::Context::LineCap::ROUND);
-            cr->move_to(sx, sy);
-            cr->line_to(ex, ey);
-            cr->stroke();
-            break;
-
         case model::ToolType::Arrow: {
+            const model::ArrowStyle arrow =
+                (cmd.type == model::ToolType::Arrow && cmd.arrow_style == model::ArrowStyle::None)
+                    ? model::ArrowStyle::Single
+                    : cmd.arrow_style;
             const double dx = ex - sx;
             const double dy = ey - sy;
             const double len = std::hypot(dx, dy);
@@ -331,36 +516,59 @@ void render_draw_command(const Cairo::RefPtr<Cairo::Context>& cr,
             }
             const double angle = std::atan2(dy, dx);
             const double head_len = std::max(12.0, cmd.line_width * 4.2);
-            const double head_angle = 0.45;
+            const double trim = (arrow == model::ArrowStyle::Single ||
+                                 arrow == model::ArrowStyle::Double)
+                                    ? (head_len * 0.65)
+                                    : 0.0;
+            const double line_sx =
+                (arrow == model::ArrowStyle::Double) ? (sx + std::cos(angle) * trim) : sx;
+            const double line_sy =
+                (arrow == model::ArrowStyle::Double) ? (sy + std::sin(angle) * trim) : sy;
+            const double line_ex =
+                (arrow == model::ArrowStyle::Single || arrow == model::ArrowStyle::Double)
+                    ? (ex - std::cos(angle) * trim)
+                    : ex;
+            const double line_ey =
+                (arrow == model::ArrowStyle::Single || arrow == model::ArrowStyle::Double)
+                    ? (ey - std::sin(angle) * trim)
+                    : ey;
+
+            cr->save();
             cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
             cr->set_line_width(cmd.line_width);
             cr->set_line_cap(Cairo::Context::LineCap::ROUND);
-            cr->move_to(sx, sy);
-            cr->line_to(ex - std::cos(angle) * (head_len * 0.65),
-                        ey - std::sin(angle) * (head_len * 0.65));
+            apply_line_dash(cr, cmd.line_dash, cmd.line_width);
+            cr->move_to(line_sx, line_sy);
+            cr->line_to(line_ex, line_ey);
             cr->stroke();
+            cr->restore();
 
-            cr->move_to(ex, ey);
-            cr->line_to(ex - head_len * std::cos(angle - head_angle),
-                        ey - head_len * std::sin(angle - head_angle));
-            cr->line_to(ex - head_len * std::cos(angle + head_angle),
-                        ey - head_len * std::sin(angle + head_angle));
-            cr->close_path();
-            cr->fill();
+            cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
+            if (arrow == model::ArrowStyle::Single) {
+                draw_arrow_head(cr, ex, ey, angle, cmd.line_width, false);
+            } else if (arrow == model::ArrowStyle::Open) {
+                draw_arrow_head(cr, ex, ey, angle, cmd.line_width, true);
+            } else if (arrow == model::ArrowStyle::Double) {
+                draw_arrow_head(cr, ex, ey, angle, cmd.line_width, false);
+                draw_arrow_head(cr, sx, sy, angle + M_PI, cmd.line_width, false);
+            }
             break;
         }
 
         case model::ToolType::Freehand:
             if (cmd.points.size() >= 2) {
+                cr->save();
                 cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
                 cr->set_line_width(cmd.line_width);
                 cr->set_line_cap(Cairo::Context::LineCap::ROUND);
                 cr->set_line_join(Cairo::Context::LineJoin::ROUND);
+                apply_line_dash(cr, cmd.line_dash, cmd.line_width);
                 cr->move_to(ox + cmd.points[0].x, oy + cmd.points[0].y);
                 for (std::size_t i = 1; i < cmd.points.size(); ++i) {
                     cr->line_to(ox + cmd.points[i].x, oy + cmd.points[i].y);
                 }
                 cr->stroke();
+                cr->restore();
             }
             break;
 
@@ -403,31 +611,20 @@ AnnotationToolbar::AnnotationToolbar(bool include_move_tool, Callbacks callbacks
     append(toolbar_);
     append(sub_toolbar_);
 
+    sync_hsv_from_active_color();
     update_sub_toolbar_visibility();
 }
 
 double AnnotationToolbar::line_width() const noexcept {
-    switch (size_level_) {
-        case 0: return 2.0;
-        case 2: return 7.0;
-        default: return 4.0;
-    }
+    return size_value_;
 }
 
 double AnnotationToolbar::font_size() const noexcept {
-    switch (size_level_) {
-        case 0: return 14.0;
-        case 2: return 28.0;
-        default: return 20.0;
-    }
+    return 10.0 + size_value_ * 1.5;
 }
 
 int AnnotationToolbar::mosaic_block_size() const noexcept {
-    switch (size_level_) {
-        case 0: return 8;
-        case 2: return 22;
-        default: return 14;
-    }
+    return std::max(4, static_cast<int>(std::lround(size_value_ * 2.0)));
 }
 
 void AnnotationToolbar::set_undo_redo_sensitive(bool can_undo, bool can_redo) {
@@ -437,6 +634,28 @@ void AnnotationToolbar::set_undo_redo_sensitive(bool can_undo, bool can_redo) {
     if (redo_btn_) {
         redo_btn_->set_sensitive(can_redo);
     }
+}
+
+void AnnotationToolbar::set_custom_color(const model::ColorRGBA& color) {
+    active_color_ = color;
+    for (auto* btn : color_btns_) {
+        btn->remove_css_class("color-swatch-active");
+    }
+    custom_color_btn_.add_css_class("color-swatch-active");
+    sync_hsv_from_active_color();
+    custom_swatch_.queue_draw();
+}
+
+void AnnotationToolbar::update_size_label() {
+    char buf[16];
+    if (active_tool_ == model::ToolType::Text) {
+        std::snprintf(buf, sizeof(buf), "%dpx", static_cast<int>(std::lround(font_size())));
+    } else if (active_tool_ == model::ToolType::Mosaic) {
+        std::snprintf(buf, sizeof(buf), "%dpx", mosaic_block_size());
+    } else {
+        std::snprintf(buf, sizeof(buf), "%dpx", static_cast<int>(std::lround(line_width())));
+    }
+    size_label_.set_text(buf);
 }
 
 void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
@@ -466,11 +685,10 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
         const char* tip;
         model::ToolType type;
     };
-    const std::array<ToolDef, 8> tools{{
+    const std::array<ToolDef, 7> tools{{
         {IconKind::Rect, "Rectangle", model::ToolType::Rect},
         {IconKind::Ellipse, "Ellipse", model::ToolType::Ellipse},
-        {IconKind::Arrow, "Arrow", model::ToolType::Arrow},
-        {IconKind::Line, "Line", model::ToolType::Line},
+        {IconKind::Line, "Line & Arrow", model::ToolType::Line},
         {IconKind::Pen, "Pen", model::ToolType::Freehand},
         {IconKind::Highlight, "Highlight", model::ToolType::Highlight},
         {IconKind::Mosaic, "Mosaic", model::ToolType::Mosaic},
@@ -580,32 +798,86 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
 void AnnotationToolbar::setup_sub_toolbar() {
     sub_toolbar_.set_name("statue-sub-toolbar");
 
-    const std::array<std::pair<IconKind, const char*>, 3> sizes{{
-        {IconKind::SizeSmall, "Thin / Small"},
-        {IconKind::SizeMedium, "Medium"},
-        {IconKind::SizeLarge, "Thick / Large"},
+    // 1. 粗细 / 字号 / 马赛克块大小滑块
+    size_scale_.set_range(1.0, 24.0);
+    size_scale_.set_increments(1.0, 4.0);
+    size_scale_.set_value(size_value_);
+    size_scale_.set_draw_value(false);
+    size_scale_.set_tooltip_text(_("Size / Thickness"));
+    size_scale_.signal_value_changed().connect([this]() {
+        size_value_ = std::clamp(std::round(size_scale_.get_value()), 1.0, 24.0);
+        update_size_label();
+    });
+    size_label_.add_css_class("size-readout");
+    update_size_label();
+    sub_toolbar_.append(size_scale_);
+    sub_toolbar_.append(size_label_);
+
+    // 2. 虚线样式（实线 / 虚线 / 点画线 / 点线）
+    sub_toolbar_.append(dash_sep_);
+    struct DashDef {
+        model::LineDash dash;
+        const char* tip;
+    };
+    const std::array<DashDef, 4> dashes{{
+        {model::LineDash::Solid, "Solid"},
+        {model::LineDash::Dashed, "Dashed"},
+        {model::LineDash::DashDot, "Dash-dot"},
+        {model::LineDash::Dotted, "Dotted"},
     }};
-    Gtk::ToggleButton* first_size_btn = nullptr;
-    for (int i = 0; i < 3; ++i) {
+    Gtk::ToggleButton* first_dash_btn = nullptr;
+    for (const auto& d : dashes) {
         auto* btn = Gtk::make_managed<Gtk::ToggleButton>();
-        btn->set_child(*make_icon(sizes[i].first));
-        btn->set_tooltip_text(_(sizes[i].second));
-        if (!first_size_btn) {
-            first_size_btn = btn;
-        } else {
-            btn->set_group(*first_size_btn);
-        }
-        if (i == size_level_) {
+        btn->set_child(*make_dash_preview(d.dash));
+        btn->set_tooltip_text(_(d.tip));
+        if (!first_dash_btn) {
+            first_dash_btn = btn;
             btn->set_active(true);
+        } else {
+            btn->set_group(*first_dash_btn);
         }
-        btn->signal_toggled().connect([this, btn, lvl = i]() {
+        btn->signal_toggled().connect([this, btn, dash = d.dash]() {
             if (btn->get_active()) {
-                size_level_ = lvl;
+                active_line_dash_ = dash;
             }
         });
-        sub_toolbar_.append(*btn);
+        dash_box_.append(*btn);
     }
+    sub_toolbar_.append(dash_box_);
 
+    // 3. 箭头样式（无 / 单向 / 双向 / 开放）
+    sub_toolbar_.append(arrow_sep_);
+    struct ArrowDef {
+        model::ArrowStyle style;
+        const char* tip;
+    };
+    const std::array<ArrowDef, 4> arrows{{
+        {model::ArrowStyle::None, "Plain line"},
+        {model::ArrowStyle::Single, "Arrow"},
+        {model::ArrowStyle::Double, "Double arrow"},
+        {model::ArrowStyle::Open, "Open arrow"},
+    }};
+    Gtk::ToggleButton* first_arrow_btn = nullptr;
+    for (const auto& a : arrows) {
+        auto* btn = Gtk::make_managed<Gtk::ToggleButton>();
+        btn->set_child(*make_arrow_preview(a.style));
+        btn->set_tooltip_text(_(a.tip));
+        if (!first_arrow_btn) {
+            first_arrow_btn = btn;
+            btn->set_active(true);
+        } else {
+            btn->set_group(*first_arrow_btn);
+        }
+        btn->signal_toggled().connect([this, btn, style = a.style]() {
+            if (btn->get_active()) {
+                active_arrow_style_ = style;
+            }
+        });
+        arrow_box_.append(*btn);
+    }
+    sub_toolbar_.append(arrow_box_);
+
+    // 4. 矩形/椭圆填充模式
     sub_toolbar_.append(style_sep_);
     auto* outline_btn = Gtk::make_managed<Gtk::ToggleButton>();
     outline_btn->set_child(*make_icon(IconKind::StyleOutline));
@@ -631,7 +903,8 @@ void AnnotationToolbar::setup_sub_toolbar() {
     style_box_.append(*fill_btn);
     sub_toolbar_.append(style_box_);
 
-    sub_toolbar_.append(*Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::VERTICAL));
+    // 5. 常用色板 + 自定义 HSV 选色弹窗
+    sub_toolbar_.append(color_sep_);
     for (std::size_t i = 0; i < kPalette.size(); ++i) {
         auto* btn = Gtk::make_managed<Gtk::Button>();
         btn->add_css_class("color-swatch");
@@ -653,35 +926,244 @@ void AnnotationToolbar::setup_sub_toolbar() {
         btn->signal_clicked().connect([this, i]() {
             active_color_idx_ = i;
             active_color_ = kPalette[i];
-            for (std::size_t j = 0; j < color_btns_.size(); ++j) {
-                if (j == i) {
-                    color_btns_[j]->add_css_class("color-swatch-active");
+            for (std::size_t k = 0; k < color_btns_.size(); ++k) {
+                if (k == i) {
+                    color_btns_[k]->add_css_class("color-swatch-active");
                 } else {
-                    color_btns_[j]->remove_css_class("color-swatch-active");
+                    color_btns_[k]->remove_css_class("color-swatch-active");
                 }
             }
+            custom_color_btn_.remove_css_class("color-swatch-active");
+            sync_hsv_from_active_color();
+            custom_swatch_.queue_draw();
         });
         color_btns_.push_back(btn);
         color_box_.append(*btn);
     }
+
+    setup_color_picker_popover();
+    color_box_.append(custom_color_btn_);
     sub_toolbar_.append(color_box_);
 }
 
-void AnnotationToolbar::update_sub_toolbar_visibility() {
-    if (!active_tool_.has_value()) {
-        sub_toolbar_.set_visible(false);
-        return;
+void AnnotationToolbar::setup_color_picker_popover() {
+    custom_swatch_.set_content_width(16);
+    custom_swatch_.set_content_height(16);
+    custom_swatch_.set_halign(Gtk::Align::CENTER);
+    custom_swatch_.set_valign(Gtk::Align::CENTER);
+    custom_swatch_.set_draw_func([this](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+        // 绘制当前色块与细彩虹边，表明支持自定义选色
+        cr->set_source_rgba(active_color_.r, active_color_.g, active_color_.b, 1.0);
+        cr->arc(w * 0.5, h * 0.5, 5.5, 0.0, 2.0 * M_PI);
+        cr->fill();
+        cr->set_source_rgba(1.0, 1.0, 1.0, 0.85);
+        cr->set_line_width(1.2);
+        cr->arc(w * 0.5, h * 0.5, 6.2, 0.0, 2.0 * M_PI);
+        cr->stroke();
+    });
+
+    custom_color_btn_.add_css_class("color-swatch");
+    custom_color_btn_.set_child(custom_swatch_);
+    custom_color_btn_.set_tooltip_text(_("Custom color"));
+    custom_color_btn_.set_popover(color_popover_);
+    color_popover_.set_name("statue-color-popover");
+
+    auto* pop_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 8);
+    pop_box->set_margin(8);
+
+    auto* picker_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+
+    // SV 平面（横轴饱和度 S，纵轴明度 V）
+    sv_area_.set_content_width(150);
+    sv_area_.set_content_height(130);
+    sv_area_.set_draw_func([this](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+        double hr = 1.0, hg = 0.0, hb = 0.0;
+        hsv_to_rgb(hue_, 1.0, 1.0, hr, hg, hb);
+
+        auto sat_grad = Cairo::LinearGradient::create(0, 0, w, 0);
+        sat_grad->add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 1.0);
+        sat_grad->add_color_stop_rgba(1.0, hr, hg, hb, 1.0);
+        cr->set_source(sat_grad);
+        cr->rectangle(0, 0, w, h);
+        cr->fill();
+
+        auto val_grad = Cairo::LinearGradient::create(0, 0, 0, h);
+        val_grad->add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, 0.0);
+        val_grad->add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 1.0);
+        cr->set_source(val_grad);
+        cr->rectangle(0, 0, w, h);
+        cr->fill();
+
+        const double cx = sat_ * w;
+        const double cy = (1.0 - val_) * h;
+        cr->set_source_rgba(1.0, 1.0, 1.0, 0.95);
+        cr->set_line_width(1.6);
+        cr->arc(cx, cy, 5.0, 0.0, 2.0 * M_PI);
+        cr->stroke();
+        cr->set_source_rgba(0.0, 0.0, 0.0, 0.85);
+        cr->set_line_width(1.0);
+        cr->arc(cx, cy, 3.8, 0.0, 2.0 * M_PI);
+        cr->stroke();
+    });
+
+    auto sv_drag = Gtk::GestureDrag::create();
+    auto update_sv = [this](double x, double y) {
+        const int w = std::max(1, sv_area_.get_width());
+        const int h = std::max(1, sv_area_.get_height());
+        sat_ = std::clamp(x / w, 0.0, 1.0);
+        val_ = std::clamp(1.0 - y / h, 0.0, 1.0);
+        apply_hsv_to_active_color();
+    };
+    sv_drag->signal_drag_begin().connect([update_sv](double x, double y) { update_sv(x, y); });
+    sv_drag->signal_drag_update().connect(
+        [update_sv, drag_raw = sv_drag.get()](double dx, double dy) {
+            double sx = 0.0, sy = 0.0;
+            drag_raw->get_start_point(sx, sy);
+            update_sv(sx + dx, sy + dy);
+        });
+    sv_area_.add_controller(sv_drag);
+    picker_row->append(sv_area_);
+
+    // Hue 色相条
+    hue_area_.set_content_width(18);
+    hue_area_.set_content_height(130);
+    hue_area_.set_draw_func([this](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+        auto grad = Cairo::LinearGradient::create(0, 0, 0, h);
+        grad->add_color_stop_rgba(0.0 / 6.0, 1.0, 0.0, 0.0, 1.0);
+        grad->add_color_stop_rgba(1.0 / 6.0, 1.0, 1.0, 0.0, 1.0);
+        grad->add_color_stop_rgba(2.0 / 6.0, 0.0, 1.0, 0.0, 1.0);
+        grad->add_color_stop_rgba(3.0 / 6.0, 0.0, 1.0, 1.0, 1.0);
+        grad->add_color_stop_rgba(4.0 / 6.0, 0.0, 0.0, 1.0, 1.0);
+        grad->add_color_stop_rgba(5.0 / 6.0, 1.0, 0.0, 1.0, 1.0);
+        grad->add_color_stop_rgba(6.0 / 6.0, 1.0, 0.0, 0.0, 1.0);
+        cr->set_source(grad);
+        cr->rectangle(0, 0, w, h);
+        cr->fill();
+
+        const double cy = (hue_ / 360.0) * h;
+        cr->set_source_rgba(1.0, 1.0, 1.0, 0.95);
+        cr->set_line_width(2.0);
+        cr->rectangle(1.0, cy - 2.0, w - 2.0, 4.0);
+        cr->stroke();
+    });
+
+    auto hue_drag = Gtk::GestureDrag::create();
+    auto update_hue = [this](double y) {
+        const int h = std::max(1, hue_area_.get_height());
+        hue_ = std::clamp(y / h, 0.0, 1.0) * 360.0;
+        apply_hsv_to_active_color();
+    };
+    hue_drag->signal_drag_begin().connect([update_hue](double, double y) { update_hue(y); });
+    hue_drag->signal_drag_update().connect(
+        [update_hue, drag_raw = hue_drag.get()](double, double dy) {
+            double sx = 0.0, sy = 0.0;
+            drag_raw->get_start_point(sx, sy);
+            update_hue(sy + dy);
+        });
+    hue_area_.add_controller(hue_drag);
+    picker_row->append(hue_area_);
+    pop_box->append(*picker_row);
+
+    // Hex 输入与可选取色器按钮
+    auto* bottom_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+    hex_entry_.set_width_chars(8);
+    hex_entry_.set_max_length(7);
+    hex_entry_.signal_activate().connect([this]() {
+        std::string s = hex_entry_.get_text();
+        if (!s.empty() && s[0] == '#') {
+            s.erase(0, 1);
+        }
+        if (s.size() == 6 &&
+            std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isxdigit(c) != 0; })) {
+            const int r = std::stoi(s.substr(0, 2), nullptr, 16);
+            const int g = std::stoi(s.substr(2, 2), nullptr, 16);
+            const int b = std::stoi(s.substr(4, 2), nullptr, 16);
+            set_custom_color({r / 255.0, g / 255.0, b / 255.0, 1.0});
+        }
+    });
+    bottom_row->append(hex_entry_);
+
+    if (callbacks_.on_request_eyedropper) {
+        auto* pick_btn = Gtk::make_managed<Gtk::Button>();
+        pick_btn->set_child(*make_icon(IconKind::Eyedropper));
+        pick_btn->set_tooltip_text(_("Pick color from screen"));
+        pick_btn->signal_clicked().connect([this]() {
+            color_popover_.popdown();
+            if (callbacks_.on_request_eyedropper) {
+                callbacks_.on_request_eyedropper();
+            }
+        });
+        bottom_row->append(*pick_btn);
     }
 
-    const bool show_style =
-        (*active_tool_ == model::ToolType::Rect || *active_tool_ == model::ToolType::Ellipse);
-    style_sep_.set_visible(show_style);
-    style_box_.set_visible(show_style);
+    pop_box->append(*bottom_row);
+    color_popover_.set_child(*pop_box);
+}
 
-    const bool show_colors = (*active_tool_ != model::ToolType::Mosaic);
-    color_box_.set_visible(show_colors);
+void AnnotationToolbar::sync_hsv_from_active_color() {
+    if (updating_color_ui_) {
+        return;
+    }
+    updating_color_ui_ = true;
+    rgb_to_hsv(active_color_.r, active_color_.g, active_color_.b, hue_, sat_, val_);
+    char hex[16];
+    std::snprintf(hex, sizeof(hex), "#%02X%02X%02X",
+                  static_cast<int>(std::lround(active_color_.r * 255.0)),
+                  static_cast<int>(std::lround(active_color_.g * 255.0)),
+                  static_cast<int>(std::lround(active_color_.b * 255.0)));
+    hex_entry_.set_text(hex);
+    sv_area_.queue_draw();
+    hue_area_.queue_draw();
+    updating_color_ui_ = false;
+}
 
-    sub_toolbar_.set_visible(true);
+void AnnotationToolbar::apply_hsv_to_active_color() {
+    if (updating_color_ui_) {
+        return;
+    }
+    updating_color_ui_ = true;
+    double r = 0.0, g = 0.0, b = 0.0;
+    hsv_to_rgb(hue_, sat_, val_, r, g, b);
+    active_color_ = {r, g, b, 1.0};
+    for (auto* btn : color_btns_) {
+        btn->remove_css_class("color-swatch-active");
+    }
+    custom_color_btn_.add_css_class("color-swatch-active");
+
+    char hex[16];
+    std::snprintf(hex, sizeof(hex), "#%02X%02X%02X",
+                  static_cast<int>(std::lround(r * 255.0)),
+                  static_cast<int>(std::lround(g * 255.0)),
+                  static_cast<int>(std::lround(b * 255.0)));
+    hex_entry_.set_text(hex);
+    sv_area_.queue_draw();
+    hue_area_.queue_draw();
+    custom_swatch_.queue_draw();
+    updating_color_ui_ = false;
+}
+
+void AnnotationToolbar::update_sub_toolbar_visibility() {
+    const bool has_tool = active_tool_.has_value();
+    sub_toolbar_.set_visible(has_tool);
+    if (!has_tool) {
+        return;
+    }
+    const auto t = *active_tool_;
+    const bool show_dash = (t == model::ToolType::Rect || t == model::ToolType::Ellipse ||
+                            t == model::ToolType::Line || t == model::ToolType::Freehand);
+    const bool show_arrow = (t == model::ToolType::Line);
+    const bool show_fill = (t == model::ToolType::Rect || t == model::ToolType::Ellipse);
+    const bool show_color = (t != model::ToolType::Mosaic);
+
+    dash_sep_.set_visible(show_dash);
+    dash_box_.set_visible(show_dash);
+    arrow_sep_.set_visible(show_arrow);
+    arrow_box_.set_visible(show_arrow);
+    style_sep_.set_visible(show_fill);
+    style_box_.set_visible(show_fill);
+    color_sep_.set_visible(show_color);
+    color_box_.set_visible(show_color);
+    update_size_label();
 }
 
 }  // namespace statue::overlay

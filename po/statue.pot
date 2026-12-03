@@ -18,7 +18,40 @@ msgstr ""
 msgid "Arrow"
 msgstr ""
 
-msgid "Line"
+msgid "Line & Arrow"
+msgstr ""
+
+msgid "Size / Thickness"
+msgstr ""
+
+msgid "Solid"
+msgstr ""
+
+msgid "Dashed"
+msgstr ""
+
+msgid "Dash-dot"
+msgstr ""
+
+msgid "Dotted"
+msgstr ""
+
+msgid "Plain line"
+msgstr ""
+
+msgid "Double arrow"
+msgstr ""
+
+msgid "Open arrow"
+msgstr ""
+
+msgid "Custom color"
+msgstr ""
+
+msgid "Pick"
+msgstr ""
+
+msgid "Pick color from screen"
 msgstr ""
 
 msgid "Pen"

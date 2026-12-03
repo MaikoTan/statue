@@ -88,6 +88,7 @@ private:
     double cursor_y_ = 0.0;
     bool has_cursor_ = false;
     bool shift_held_ = false;
+    bool eyedropper_active_ = false;
 
     // 就地编辑命令历史（所有命令坐标均相对于选区左上角物理像素）
     std::vector<model::DrawCommand> commands_;
