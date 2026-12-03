@@ -35,9 +35,11 @@
         buildLibs = with pkgs; [
           gtkmm4
           gtk4-layer-shell
+          librsvg
           cairo
           pango
           wayland
+          kdePackages.plasma-wayland-protocols
           nlohmann_json
         ];
       in
@@ -51,6 +53,7 @@
             cmake
             ninja
             pkg-config
+            wayland-scanner
             wrapGAppsHook4
             makeWrapper
           ];
@@ -83,6 +86,7 @@
             cmake
             ninja
             pkg-config
+            wayland-scanner
             gcc
             gdb
           ];

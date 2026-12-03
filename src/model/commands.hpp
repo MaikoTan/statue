@@ -39,6 +39,7 @@ struct DrawCommand {
     std::string text;
     double font_size = 18.0;
     int mosaic_block_size = 12;
+    bool filled = false;
 };
 
 }  // namespace statue::model

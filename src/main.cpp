@@ -1,18 +1,23 @@
 #include "app/daemon.hpp"
 #include "capture/kwin_screenshot2.hpp"
-#include "overlay/editor.hpp"
 #include "overlay/layer_surface.hpp"
 #include "overlay/pin.hpp"
 #include "overlay/selection.hpp"
 #include "services/clipboard.hpp"
+#include "services/kwin_windows.hpp"
 #include "services/memory.hpp"
 #include "services/ocr.hpp"
 
 #include <gdk/gdkkeysyms.h>
 #include <giomm/init.h>
 #include <gtkmm/application.h>
+#include <gtkmm/box.h>
+#include <gtkmm/button.h>
 #include <gtkmm/drawingarea.h>
 #include <gtkmm/eventcontrollerkey.h>
+#include <gtkmm/label.h>
+#include <gtkmm/scrolledwindow.h>
+#include <gtkmm/textview.h>
 #include <gtkmm/window.h>
 
 #include <iostream>
@@ -64,6 +69,62 @@ private:
     Gtk::DrawingArea area_;
 };
 
+// OCR 识别结果浮窗：展示识别文本并支持再次复制，按 Esc 关闭
+class OcrResultWindow : public Gtk::Window {
+public:
+    OcrResultWindow(const std::string& status_msg, const std::string& text) {
+        set_title("Statue OCR");
+        set_default_size(460, 260);
+
+        auto* root = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 8);
+        root->set_margin(12);
+
+        auto* status = Gtk::make_managed<Gtk::Label>(status_msg);
+        status->set_halign(Gtk::Align::START);
+        root->append(*status);
+
+        auto* scroll = Gtk::make_managed<Gtk::ScrolledWindow>();
+        scroll->set_expand(true);
+        auto* view = Gtk::make_managed<Gtk::TextView>();
+        view->set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
+        view->get_buffer()->set_text(text);
+        scroll->set_child(*view);
+        root->append(*scroll);
+
+        auto* actions = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        actions->set_halign(Gtk::Align::END);
+
+        auto* copy_btn = Gtk::make_managed<Gtk::Button>("复制文本");
+        copy_btn->signal_clicked().connect([view, status]() {
+            const auto buf = view->get_buffer();
+            const std::string content = buf->get_text();
+            if (!content.empty() && statue::services::copy_text_to_clipboard(content)) {
+                status->set_text("已重新复制到剪贴板");
+            }
+        });
+        actions->append(*copy_btn);
+
+        auto* close_btn = Gtk::make_managed<Gtk::Button>("关闭 (Esc)");
+        close_btn->signal_clicked().connect([this]() { close(); });
+        actions->append(*close_btn);
+
+        root->append(*actions);
+        set_child(*root);
+
+        auto key = Gtk::EventControllerKey::create();
+        key->signal_key_pressed().connect(
+            [this](guint keyval, guint, Gdk::ModifierType) -> bool {
+                if (keyval == GDK_KEY_Escape) {
+                    close();
+                    return true;
+                }
+                return false;
+            },
+            false);
+        add_controller(key);
+    }
+};
+
 void print_help() {
     std::cout << "statue 0.1.0 - Wayland/KWin Snipaste-like screenshot & pin tool\n"
               << "Usage:\n"
@@ -88,6 +149,9 @@ void start_capture_flow(Gtk::Application& app,
                         bool quick_mode,
                         bool ocr_only,
                         int* exit_code = nullptr) {
+    // 在截图前查询 KWin 当前可见窗口列表（按 Z 轴从顶到底排序）
+    auto window_targets = statue::services::query_kwin_window_targets();
+
     statue::capture::KWinScreenShot2Backend backend;
     statue::capture::CapturedImage shot;
     try {
@@ -105,97 +169,84 @@ void start_capture_flow(Gtk::Application& app,
     shot.argb32_data.clear();
     shot.argb32_data.shrink_to_fit();
 
+    auto record_to_memory = [&memory](const Cairo::RefPtr<Cairo::ImageSurface>& surf,
+                                      const std::vector<std::uint8_t>& png) {
+        memory.push(png, surf->get_width(), surf->get_height());
+    };
+
+    auto run_ocr = [&app, exit_code](const Cairo::RefPtr<Cairo::ImageSurface>& exported) {
+        std::string status = "已识别并复制到剪贴板";
+        std::string text;
+        try {
+            text = statue::services::recognize_text_ocr(exported);
+            if (!text.empty()) {
+                if (!statue::services::copy_text_to_clipboard(text)) {
+                    status = "识别成功，但复制到剪贴板失败";
+                }
+                std::cout << "OCR copied:\n" << text << "\n";
+            } else {
+                status = "未识别到文字";
+                std::cerr << "OCR recognized no text\n";
+            }
+        } catch (const std::exception& e) {
+            status = std::string("OCR 识别失败: ") + e.what();
+            std::cerr << "OCR failed: " << e.what() << "\n";
+            if (exit_code) {
+                *exit_code = 1;
+            }
+        }
+        auto* ocr_win = Gtk::make_managed<OcrResultWindow>(status, text);
+        app.add_window(*ocr_win);
+        ocr_win->present();
+    };
+
+    statue::overlay::SelectionWindow::Callbacks cb;
+    cb.on_copy = [output_path, quick_mode, ocr_only, exit_code, record_to_memory, run_ocr](
+                     Cairo::RefPtr<Cairo::ImageSurface> exported, statue::util::RectI) {
+        if (ocr_only) {
+            run_ocr(exported);
+            return;
+        }
+        auto png = statue::services::encode_surface_to_png(exported);
+        record_to_memory(exported, png);
+        if (quick_mode && output_path.has_value()) {
+            exported->write_to_png(*output_path);
+            std::cout << "Saved " << exported->get_width() << "x" << exported->get_height()
+                      << " to " << *output_path << "\n";
+            return;
+        }
+        if (!statue::services::copy_png_to_clipboard(png)) {
+            std::cerr << "Failed to copy PNG to clipboard\n";
+            if (exit_code) {
+                *exit_code = 1;
+            }
+        }
+    };
+    cb.on_save = [output_path, record_to_memory](
+                     Cairo::RefPtr<Cairo::ImageSurface> exported, statue::util::RectI) {
+        auto png = statue::services::encode_surface_to_png(exported);
+        record_to_memory(exported, png);
+        const std::string target = output_path.value_or("/tmp/statue_capture.png");
+        exported->write_to_png(target);
+        std::cout << "Saved to " << target << "\n";
+    };
+    cb.on_pin = [&app, &pin_manager, scale, record_to_memory](
+                    Cairo::RefPtr<Cairo::ImageSurface> exported, statue::util::RectI rect) {
+        auto png = statue::services::encode_surface_to_png(exported);
+        record_to_memory(exported, png);
+        const int px = static_cast<int>(rect.x / scale);
+        const int py = static_cast<int>(rect.y / scale);
+        if (auto* pin = pin_manager.create_pin(
+                std::move(exported), std::move(png), scale, px, py)) {
+            app.add_window(*pin);
+        }
+    };
+    cb.on_ocr = [run_ocr](Cairo::RefPtr<Cairo::ImageSurface> exported, statue::util::RectI) {
+        run_ocr(exported);
+    };
+
     auto* win = Gtk::make_managed<statue::overlay::SelectionWindow>(
-        surface,
-        scale,
-        [&app, &pin_manager, &memory, output_path, quick_mode, ocr_only, scale, exit_code](
-            Cairo::RefPtr<Cairo::ImageSurface> cropped, statue::util::RectI rect) {
-            auto record_to_memory = [&](const Cairo::RefPtr<Cairo::ImageSurface>& surf,
-                                        const std::vector<std::uint8_t>& png) {
-                memory.push(png, surf->get_width(), surf->get_height());
-            };
-
-            if (ocr_only) {
-                try {
-                    const auto text = statue::services::recognize_text_ocr(cropped);
-                    if (!text.empty()) {
-                        statue::services::copy_text_to_clipboard(text);
-                        std::cout << text << "\n";
-                    } else {
-                        std::cerr << "OCR recognized no text\n";
-                    }
-                } catch (const std::exception& e) {
-                    std::cerr << "OCR failed: " << e.what() << "\n";
-                    if (exit_code) {
-                        *exit_code = 1;
-                    }
-                }
-                return;
-            }
-
-            if (quick_mode) {
-                auto png = statue::services::encode_surface_to_png(cropped);
-                record_to_memory(cropped, png);
-                if (output_path.has_value()) {
-                    cropped->write_to_png(*output_path);
-                    std::cout << "Saved " << cropped->get_width() << "x" << cropped->get_height()
-                              << " to " << *output_path << "\n";
-                } else if (!statue::services::copy_png_to_clipboard(png)) {
-                    std::cerr << "Failed to copy PNG to clipboard\n";
-                    if (exit_code) {
-                        *exit_code = 1;
-                    }
-                }
-                return;
-            }
-
-            statue::overlay::EditorWindow::Callbacks cb;
-            cb.on_copy = [&, record_to_memory](Cairo::RefPtr<Cairo::ImageSurface> exported) {
-                auto png = statue::services::encode_surface_to_png(exported);
-                record_to_memory(exported, png);
-                if (!statue::services::copy_png_to_clipboard(png)) {
-                    std::cerr << "Failed to copy PNG to clipboard\n";
-                    if (exit_code) {
-                        *exit_code = 1;
-                    }
-                }
-            };
-            cb.on_save = [&, output_path, record_to_memory](Cairo::RefPtr<Cairo::ImageSurface> exported) {
-                auto png = statue::services::encode_surface_to_png(exported);
-                record_to_memory(exported, png);
-                const std::string target = output_path.value_or("/tmp/statue_capture.png");
-                exported->write_to_png(target);
-                std::cout << "Saved to " << target << "\n";
-            };
-            cb.on_pin = [&, rect, scale, record_to_memory](Cairo::RefPtr<Cairo::ImageSurface> exported) {
-                auto png = statue::services::encode_surface_to_png(exported);
-                record_to_memory(exported, png);
-                const int px = static_cast<int>(rect.x / scale);
-                const int py = static_cast<int>(rect.y / scale);
-                if (auto* pin = pin_manager.create_pin(
-                        std::move(exported), std::move(png), scale, px, py)) {
-                    app.add_window(*pin);
-                }
-            };
-            cb.on_ocr = [](Cairo::RefPtr<Cairo::ImageSurface> exported) {
-                try {
-                    const auto text = statue::services::recognize_text_ocr(exported);
-                    if (!text.empty()) {
-                        statue::services::copy_text_to_clipboard(text);
-                        std::cout << "OCR copied:\n" << text << "\n";
-                    } else {
-                        std::cerr << "OCR recognized no text\n";
-                    }
-                } catch (const std::exception& e) {
-                    std::cerr << "OCR failed: " << e.what() << "\n";
-                }
-            };
-
-            auto* editor = Gtk::make_managed<statue::overlay::EditorWindow>(
-                std::move(cropped), scale, std::move(cb));
-            app.add_window(*editor);
-            editor->present();
-        });
+        std::move(surface), scale, std::move(cb), std::move(window_targets));
     app.add_window(*win);
     win->present();
 }
