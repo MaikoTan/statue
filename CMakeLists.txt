@@ -39,6 +39,7 @@ add_library(statue_core STATIC
     src/model/document.cpp
     src/overlay/annotation_toolbar.cpp
     src/overlay/editor.cpp
+    src/overlay/element_gizmo.cpp
     src/overlay/layer_surface.cpp
     src/overlay/pin.cpp
     src/overlay/selection.cpp
@@ -109,6 +110,7 @@ if(Catch2_FOUND)
     add_executable(statue_tests
         tests/test_commands.cpp
         tests/test_coords.cpp
+        tests/test_geometry.cpp
         tests/test_memory.cpp
         tests/test_pixel_format.cpp
         tests/test_snap.cpp
