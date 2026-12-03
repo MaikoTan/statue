@@ -493,6 +493,8 @@ void SelectionWindow::update_cursor_shape(double x, double y) {
 
 void SelectionWindow::start_text_input(double logical_x, double logical_y) {
     commit_text_input();
+    // 临时降至 Top 层，避免全屏 Overlay 遮挡 KWin/fcitx5 IME 候选词窗口
+    set_overlay_layer(*this, Layer::Top);
     text_anchor_rel_ = {(logical_x - selection_.x) * scale_,
                         (logical_y - selection_.y) * scale_};
 
@@ -526,6 +528,7 @@ void SelectionWindow::commit_text_input() {
     const std::string text = active_text_entry_->get_text();
     root_overlay_.remove_overlay(*active_text_entry_);
     active_text_entry_ = nullptr;
+    set_overlay_layer(*this, Layer::Overlay);
 
     if (!text.empty()) {
         model::DrawCommand cmd;
@@ -551,6 +554,7 @@ void SelectionWindow::cancel_text_input() {
     }
     root_overlay_.remove_overlay(*active_text_entry_);
     active_text_entry_ = nullptr;
+    set_overlay_layer(*this, Layer::Overlay);
 }
 
 void SelectionWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {

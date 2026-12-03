@@ -6,6 +6,14 @@
 
 namespace statue::overlay {
 
+// layer-shell 层级
+enum class Layer {
+    Background,
+    Bottom,
+    Top,
+    Overlay,
+};
+
 // layer-shell 键盘交互模式
 enum class KeyboardMode {
     None,
@@ -28,6 +36,9 @@ struct LayerConfig {
 
 // 为 Gtk::Window 初始化 layer-shell OVERLAY 层属性（必须在 realize/present 前调用）
 void configure_overlay_window(Gtk::Window& window, const LayerConfig& config);
+
+// 动态切换层级（如输入中文时临时切至 Top，避免 Overlay 遮挡 KWin IME 候选词窗口）
+void set_overlay_layer(Gtk::Window& window, Layer layer);
 
 // 动态切换键盘交互模式
 void set_overlay_keyboard_mode(Gtk::Window& window, KeyboardMode mode);

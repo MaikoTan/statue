@@ -8,6 +8,20 @@ namespace statue::overlay {
 
 namespace {
 
+GtkLayerShellLayer to_gtk_layer(Layer layer) noexcept {
+    switch (layer) {
+        case Layer::Background:
+            return GTK_LAYER_SHELL_LAYER_BACKGROUND;
+        case Layer::Bottom:
+            return GTK_LAYER_SHELL_LAYER_BOTTOM;
+        case Layer::Top:
+            return GTK_LAYER_SHELL_LAYER_TOP;
+        case Layer::Overlay:
+            return GTK_LAYER_SHELL_LAYER_OVERLAY;
+    }
+    return GTK_LAYER_SHELL_LAYER_OVERLAY;
+}
+
 GtkLayerShellKeyboardMode to_gtk_keyboard_mode(KeyboardMode mode) noexcept {
     switch (mode) {
         case KeyboardMode::None:
@@ -38,6 +52,10 @@ void configure_overlay_window(Gtk::Window& window, const LayerConfig& config) {
     gtk_layer_set_margin(gtk_win, GTK_LAYER_SHELL_EDGE_TOP, config.margin_top);
     gtk_layer_set_margin(gtk_win, GTK_LAYER_SHELL_EDGE_LEFT, config.margin_left);
     gtk_layer_set_keyboard_mode(gtk_win, to_gtk_keyboard_mode(config.keyboard_mode));
+}
+
+void set_overlay_layer(Gtk::Window& window, Layer layer) {
+    gtk_layer_set_layer(window.gobj(), to_gtk_layer(layer));
 }
 
 void set_overlay_keyboard_mode(Gtk::Window& window, KeyboardMode mode) {

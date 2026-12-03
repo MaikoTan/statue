@@ -616,6 +616,8 @@ void PinWindow::update_undo_redo_state() {
 
 void PinWindow::start_text_input(double widget_x, double widget_y) {
     commit_text_input();
+    // 临时降至 Top 层，避免 Overlay 贴图遮挡 KWin/fcitx5 IME 候选词窗口
+    set_overlay_layer(*this, Layer::Top);
     const double inv_scale = base_scale_ / zoom_;
     text_anchor_ = {std::clamp(widget_x * inv_scale, 0.0, static_cast<double>(img_width_)),
                     std::clamp(widget_y * inv_scale, 0.0, static_cast<double>(img_height_))};
@@ -650,6 +652,7 @@ void PinWindow::commit_text_input() {
     const std::string text = active_text_entry_->get_text();
     canvas_overlay_.remove_overlay(*active_text_entry_);
     active_text_entry_ = nullptr;
+    set_overlay_layer(*this, Layer::Overlay);
 
     if (!text.empty()) {
         model::DrawCommand cmd;
@@ -675,6 +678,7 @@ void PinWindow::cancel_text_input() {
     }
     canvas_overlay_.remove_overlay(*active_text_entry_);
     active_text_entry_ = nullptr;
+    set_overlay_layer(*this, Layer::Overlay);
 }
 
 void PinWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
