@@ -9,6 +9,9 @@ msgstr ""
 msgid "Move / Adjust selection"
 msgstr "移动 / 调整选区"
 
+msgid "Select / Edit elements"
+msgstr "选择 / 编辑元素"
+
 msgid "Rectangle"
 msgstr "矩形"
 
