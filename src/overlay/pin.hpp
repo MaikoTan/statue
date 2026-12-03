@@ -84,6 +84,7 @@ private:
     bool passthrough_ = false;
     bool annotating_ = false;
     bool drawing_ = false;
+    bool eyedropper_active_ = false;
     std::chrono::steady_clock::time_point last_used_;
 
     PinManager* manager_ = nullptr;

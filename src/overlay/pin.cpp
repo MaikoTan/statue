@@ -6,6 +6,7 @@
 
 #include <gdk/gdkkeysyms.h>
 #include <giomm/liststore.h>
+#include <giomm/themedicon.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/eventcontrollerscroll.h>
@@ -140,6 +141,10 @@ PinWindow::PinWindow(std::uint64_t id,
         update_size();
     };
     tcb.on_close = [this]() { bake_annotations_and_close_toolbar(); };
+    tcb.on_request_eyedropper = [this]() {
+        eyedropper_active_ = true;
+        area_.set_cursor("crosshair");
+    };
 
     toolbar_ = Gtk::make_managed<AnnotationToolbar>(true, std::move(tcb));
     toolbar_->set_halign(Gtk::Align::START);
@@ -165,6 +170,10 @@ PinWindow::PinWindow(std::uint64_t id,
     auto drag = Gtk::GestureDrag::create();
     drag->set_button(GDK_BUTTON_PRIMARY);
     drag->signal_drag_begin().connect([this](double x, double y) {
+        if (eyedropper_active_) {
+            drawing_ = false;
+            return;
+        }
         if (annotating_ && toolbar_->active_tool().has_value()) {
             const auto tool = *toolbar_->active_tool();
             if (tool == model::ToolType::Text) {
@@ -180,6 +189,8 @@ PinWindow::PinWindow(std::uint64_t id,
             cmd.line_width = toolbar_->line_width();
             cmd.mosaic_block_size = toolbar_->mosaic_block_size();
             cmd.filled = toolbar_->filled();
+            cmd.line_dash = toolbar_->line_dash();
+            cmd.arrow_style = toolbar_->arrow_style();
             cmd.start = {std::clamp(x * inv_scale, 0.0, static_cast<double>(img_width_)),
                          std::clamp(y * inv_scale, 0.0, static_cast<double>(img_height_))};
             cmd.end = cmd.start;
@@ -285,6 +296,25 @@ PinWindow::PinWindow(std::uint64_t id,
     click->set_button(0);
     click->signal_pressed().connect([this, click_raw = click.get()](int, double x, double y) {
         const guint btn = click_raw->get_current_button();
+        if (eyedropper_active_ && btn == GDK_BUTTON_PRIMARY) {
+            if (auto surf = ensure_surface()) {
+                surf->flush();
+                const double inv_scale = base_scale_ / zoom_;
+                const int px = std::clamp(static_cast<int>(std::lround(x * inv_scale)),
+                                          0, surf->get_width() - 1);
+                const int py = std::clamp(static_cast<int>(std::lround(y * inv_scale)),
+                                          0, surf->get_height() - 1);
+                const std::uint8_t* data = surf->get_data();
+                if (data) {
+                    const std::uint8_t* p = data + static_cast<std::size_t>(py) * surf->get_stride() + px * 4;
+                    toolbar_->set_custom_color({p[2] / 255.0, p[1] / 255.0, p[0] / 255.0, 1.0});
+                }
+            }
+            eyedropper_active_ = false;
+            area_.set_cursor(
+                (annotating_ && toolbar_->active_tool().has_value()) ? "crosshair" : "default");
+            return;
+        }
         if (btn == GDK_BUTTON_PRIMARY && annotating_ &&
             toolbar_->active_tool() == model::ToolType::Text) {
             start_text_input(x, y);
@@ -434,8 +464,12 @@ void PinWindow::setup_context_menu() {
 
     auto make_item = [](const Glib::ustring& label,
                         const Glib::ustring& action,
+                        const char* icon_name = nullptr,
                         const Glib::ustring& accel = {}) {
         auto item = Gio::MenuItem::create(label, action);
+        if (icon_name && *icon_name) {
+            item->set_icon(Gio::ThemedIcon::create(icon_name));
+        }
         if (!accel.empty()) {
             item->set_attribute_value("accel", Glib::Variant<Glib::ustring>::create(accel));
         }
@@ -444,19 +478,19 @@ void PinWindow::setup_context_menu() {
 
     auto menu = Gio::Menu::create();
     auto sec_edit = Gio::Menu::create();
-    sec_edit->append_item(make_item(_("Annotate"), "pin.annotate"));
-    sec_edit->append_item(make_item(_("Recognize Text"), "pin.ocr"));
+    sec_edit->append_item(make_item(_("Annotate"), "pin.annotate", "document-edit-symbolic"));
+    sec_edit->append_item(make_item(_("Recognize Text"), "pin.ocr", "edit-find-symbolic"));
     menu->append_section(sec_edit);
 
     auto sec_io = Gio::Menu::create();
-    sec_io->append_item(make_item(_("Copy Image"), "pin.copy", "<Control>c"));
-    sec_io->append_item(make_item(_("Save As..."), "pin.save"));
-    sec_io->append_item(make_item(_("Click-through"), "pin.passthrough", "p"));
+    sec_io->append_item(make_item(_("Copy Image"), "pin.copy", "edit-copy-symbolic", "<Control>c"));
+    sec_io->append_item(make_item(_("Save As..."), "pin.save", "document-save-symbolic"));
+    sec_io->append_item(make_item(_("Click-through"), "pin.passthrough", "input-mouse-symbolic", "p"));
     menu->append_section(sec_io);
 
     auto sec_win = Gio::Menu::create();
-    sec_win->append_item(make_item(_("Hide Pin"), "pin.hide"));
-    sec_win->append_item(make_item(_("Close Pin"), "pin.destroy", "Escape"));
+    sec_win->append_item(make_item(_("Hide Pin"), "pin.hide", "view-conceal-symbolic"));
+    sec_win->append_item(make_item(_("Close Pin"), "pin.destroy", "window-close-symbolic", "Escape"));
     menu->append_section(sec_win);
 
     context_menu_.set_menu_model(menu);
