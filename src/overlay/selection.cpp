@@ -2,6 +2,7 @@
 
 #include "capture/backend.hpp"
 #include "overlay/layer_surface.hpp"
+#include "util/i18n.hpp"
 
 #include <gdk/gdkkeysyms.h>
 #include <gtkmm/eventcontrollerkey.h>
@@ -499,7 +500,7 @@ void SelectionWindow::start_text_input(double logical_x, double logical_y) {
                         (logical_y - selection_.y) * scale_};
 
     active_text_entry_ = Gtk::make_managed<Gtk::Entry>();
-    active_text_entry_->set_placeholder_text("输入文字 (Enter)");
+    active_text_entry_->set_placeholder_text(_("Enter text"));
     active_text_entry_->set_width_chars(16);
     text_entry_x_ = logical_x;
     text_entry_y_ = logical_y;

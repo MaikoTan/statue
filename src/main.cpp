@@ -7,6 +7,7 @@
 #include "services/kwin_windows.hpp"
 #include "services/memory.hpp"
 #include "services/ocr.hpp"
+#include "util/i18n.hpp"
 
 #include <gdk/gdkkeysyms.h>
 #include <giomm/init.h>
@@ -78,13 +79,13 @@ private:
 class OcrResultWindow : public Gtk::Window {
 public:
     OcrResultWindow() {
-        set_title("Statue OCR");
+        set_title(_("OCR Result"));
         set_default_size(460, 260);
 
         auto* root = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 8);
         root->set_margin(12);
 
-        status_ = Gtk::make_managed<Gtk::Label>("正在识别…");
+        status_ = Gtk::make_managed<Gtk::Label>(_("Recognizing..."));
         status_->set_halign(Gtk::Align::START);
         root->append(*status_);
 
@@ -99,16 +100,17 @@ public:
         auto* actions = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         actions->set_halign(Gtk::Align::END);
 
-        auto* copy_btn = Gtk::make_managed<Gtk::Button>("复制文本");
+        auto* copy_btn = Gtk::make_managed<Gtk::Button>(_("Copy Text"));
         copy_btn->signal_clicked().connect([this]() {
             const std::string content = view_->get_buffer()->get_text();
             if (!content.empty() && statue::services::copy_text_to_clipboard(content)) {
-                status_->set_text("已重新复制到剪贴板");
+                status_->set_text(_("Copied to clipboard"));
             }
         });
         actions->append(*copy_btn);
 
-        auto* close_btn = Gtk::make_managed<Gtk::Button>("关闭 (Esc)");
+        auto* close_btn = Gtk::make_managed<Gtk::Button>(_("Close"));
+        close_btn->set_tooltip_text("Esc");
         close_btn->signal_clicked().connect([this]() { close(); });
         actions->append(*close_btn);
 
@@ -182,19 +184,19 @@ void run_ocr_async(Gtk::Application& app,
             }
             std::string status;
             if (!error.empty()) {
-                status = "OCR 识别失败: " + error;
+                status = std::string(_("OCR failed: ")) + error;
                 std::cerr << "OCR failed: " << error << "\n";
                 if (exit_code) {
                     *exit_code = 1;
                 }
             } else if (text.empty()) {
-                status = "未识别到文字";
+                status = _("No text recognized");
                 std::cerr << "OCR recognized no text\n";
             } else if (!statue::services::copy_text_to_clipboard(text)) {
-                status = "识别完成，但复制到剪贴板失败";
+                status = _("Recognized, but failed to copy to clipboard");
                 std::cout << text << "\n";
             } else {
-                status = "已识别并复制到剪贴板";
+                status = _("Recognized and copied to clipboard");
                 std::cout << "OCR copied:\n" << text << "\n";
             }
             ocr_win->set_result(status, text);
@@ -391,6 +393,7 @@ int run_capture_full(std::optional<std::string> output_path) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    statue::util::init_i18n();
     // 忽略 SIGPIPE：OCR/剪贴板子进程提前退出时写入管道会触发 EPIPE，
     // 默认处置会直接终止进程（表现为点击按钮后闪退），改为按错误返回值处理
     std::signal(SIGPIPE, SIG_IGN);

@@ -1,4 +1,5 @@
 #include "overlay/annotation_toolbar.hpp"
+#include "util/i18n.hpp"
 
 #include <gtkmm/cssprovider.h>
 #include <gtkmm/drawingarea.h>
@@ -444,7 +445,7 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
     if (include_move_tool) {
         auto* move_btn = Gtk::make_managed<Gtk::ToggleButton>();
         move_btn->set_child(*make_icon(IconKind::Move));
-        move_btn->set_tooltip_text("移动 / 调整选区");
+        move_btn->set_tooltip_text(_("Move / Adjust selection"));
         move_btn->set_active(true);
         move_btn->signal_toggled().connect([this, move_btn]() {
             if (move_btn->get_active()) {
@@ -466,21 +467,21 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
         model::ToolType type;
     };
     const std::array<ToolDef, 8> tools{{
-        {IconKind::Rect, "矩形", model::ToolType::Rect},
-        {IconKind::Ellipse, "椭圆", model::ToolType::Ellipse},
-        {IconKind::Arrow, "箭头", model::ToolType::Arrow},
-        {IconKind::Line, "直线", model::ToolType::Line},
-        {IconKind::Pen, "画笔", model::ToolType::Freehand},
-        {IconKind::Highlight, "高亮", model::ToolType::Highlight},
-        {IconKind::Mosaic, "马赛克", model::ToolType::Mosaic},
-        {IconKind::Text, "文字 (支持中文输入法)", model::ToolType::Text},
+        {IconKind::Rect, "Rectangle", model::ToolType::Rect},
+        {IconKind::Ellipse, "Ellipse", model::ToolType::Ellipse},
+        {IconKind::Arrow, "Arrow", model::ToolType::Arrow},
+        {IconKind::Line, "Line", model::ToolType::Line},
+        {IconKind::Pen, "Pen", model::ToolType::Freehand},
+        {IconKind::Highlight, "Highlight", model::ToolType::Highlight},
+        {IconKind::Mosaic, "Mosaic", model::ToolType::Mosaic},
+        {IconKind::Text, "Text", model::ToolType::Text},
     }};
 
     for (std::size_t i = 0; i < tools.size(); ++i) {
         const auto& t = tools[i];
         auto* btn = Gtk::make_managed<Gtk::ToggleButton>();
         btn->set_child(*make_icon(t.icon));
-        btn->set_tooltip_text(t.tip);
+        btn->set_tooltip_text(_(t.tip));
         if (!group_head_) {
             group_head_ = btn;
             btn->set_active(true);
@@ -504,7 +505,7 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
 
     undo_btn_ = Gtk::make_managed<Gtk::Button>();
     undo_btn_->set_child(*make_icon(IconKind::Undo));
-    undo_btn_->set_tooltip_text("撤销 (Ctrl+Z)");
+    undo_btn_->set_tooltip_text(_("Undo (Ctrl+Z)"));
     undo_btn_->signal_clicked().connect([this]() {
         if (callbacks_.on_undo) {
             callbacks_.on_undo();
@@ -514,7 +515,7 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
 
     redo_btn_ = Gtk::make_managed<Gtk::Button>();
     redo_btn_->set_child(*make_icon(IconKind::Redo));
-    redo_btn_->set_tooltip_text("重做 (Ctrl+Y)");
+    redo_btn_->set_tooltip_text(_("Redo (Ctrl+Y)"));
     redo_btn_->signal_clicked().connect([this]() {
         if (callbacks_.on_redo) {
             callbacks_.on_redo();
@@ -527,7 +528,7 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
 
     auto* ocr_btn = Gtk::make_managed<Gtk::Button>();
     ocr_btn->set_child(*make_icon(IconKind::OCR));
-    ocr_btn->set_tooltip_text("文字识别 (OCR)");
+    ocr_btn->set_tooltip_text(_("OCR"));
     ocr_btn->signal_clicked().connect([this]() {
         if (callbacks_.on_ocr) {
             callbacks_.on_ocr();
@@ -537,7 +538,7 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
 
     auto* pin_btn = Gtk::make_managed<Gtk::Button>();
     pin_btn->set_child(*make_icon(IconKind::Pin));
-    pin_btn->set_tooltip_text("置顶贴图 / 应用到贴图");
+    pin_btn->set_tooltip_text(_("Pin / Apply to pin"));
     pin_btn->signal_clicked().connect([this]() {
         if (callbacks_.on_pin) {
             callbacks_.on_pin();
@@ -547,7 +548,7 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
 
     auto* save_btn = Gtk::make_managed<Gtk::Button>();
     save_btn->set_child(*make_icon(IconKind::Save));
-    save_btn->set_tooltip_text("保存文件 (Ctrl+S)");
+    save_btn->set_tooltip_text(_("Save (Ctrl+S)"));
     save_btn->signal_clicked().connect([this]() {
         if (callbacks_.on_save) {
             callbacks_.on_save();
@@ -557,7 +558,7 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
 
     auto* close_btn = Gtk::make_managed<Gtk::Button>();
     close_btn->set_child(*make_icon(IconKind::Close));
-    close_btn->set_tooltip_text("取消 (Esc)");
+    close_btn->set_tooltip_text(_("Cancel (Esc)"));
     close_btn->signal_clicked().connect([this]() {
         if (callbacks_.on_close) {
             callbacks_.on_close();
@@ -567,7 +568,7 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
 
     auto* copy_btn = Gtk::make_managed<Gtk::Button>();
     copy_btn->set_child(*make_icon(IconKind::Copy));
-    copy_btn->set_tooltip_text("完成并复制到剪贴板 (Enter)");
+    copy_btn->set_tooltip_text(_("Copy to clipboard (Enter)"));
     copy_btn->signal_clicked().connect([this]() {
         if (callbacks_.on_copy) {
             callbacks_.on_copy();
@@ -580,15 +581,15 @@ void AnnotationToolbar::setup_sub_toolbar() {
     sub_toolbar_.set_name("statue-sub-toolbar");
 
     const std::array<std::pair<IconKind, const char*>, 3> sizes{{
-        {IconKind::SizeSmall, "细 / 小"},
-        {IconKind::SizeMedium, "中"},
-        {IconKind::SizeLarge, "粗 / 大"},
+        {IconKind::SizeSmall, "Thin / Small"},
+        {IconKind::SizeMedium, "Medium"},
+        {IconKind::SizeLarge, "Thick / Large"},
     }};
     Gtk::ToggleButton* first_size_btn = nullptr;
     for (int i = 0; i < 3; ++i) {
         auto* btn = Gtk::make_managed<Gtk::ToggleButton>();
         btn->set_child(*make_icon(sizes[i].first));
-        btn->set_tooltip_text(sizes[i].second);
+        btn->set_tooltip_text(_(sizes[i].second));
         if (!first_size_btn) {
             first_size_btn = btn;
         } else {
@@ -608,7 +609,7 @@ void AnnotationToolbar::setup_sub_toolbar() {
     sub_toolbar_.append(style_sep_);
     auto* outline_btn = Gtk::make_managed<Gtk::ToggleButton>();
     outline_btn->set_child(*make_icon(IconKind::StyleOutline));
-    outline_btn->set_tooltip_text("空心描边");
+    outline_btn->set_tooltip_text(_("Outline"));
     outline_btn->set_active(true);
     outline_btn->signal_toggled().connect([this, outline_btn]() {
         if (outline_btn->get_active()) {
@@ -618,7 +619,7 @@ void AnnotationToolbar::setup_sub_toolbar() {
 
     auto* fill_btn = Gtk::make_managed<Gtk::ToggleButton>();
     fill_btn->set_child(*make_icon(IconKind::StyleFill));
-    fill_btn->set_tooltip_text("实心填充");
+    fill_btn->set_tooltip_text(_("Fill"));
     fill_btn->set_group(*outline_btn);
     fill_btn->signal_toggled().connect([this, fill_btn]() {
         if (fill_btn->get_active()) {

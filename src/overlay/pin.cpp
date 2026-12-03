@@ -2,6 +2,7 @@
 
 #include "overlay/layer_surface.hpp"
 #include "services/clipboard.hpp"
+#include "util/i18n.hpp"
 
 #include <gdk/gdkkeysyms.h>
 #include <giomm/liststore.h>
@@ -431,21 +432,31 @@ void PinWindow::setup_context_menu() {
     });
     insert_action_group("pin", action_group_);
 
+    auto make_item = [](const Glib::ustring& label,
+                        const Glib::ustring& action,
+                        const Glib::ustring& accel = {}) {
+        auto item = Gio::MenuItem::create(label, action);
+        if (!accel.empty()) {
+            item->set_attribute_value("accel", Glib::Variant<Glib::ustring>::create(accel));
+        }
+        return item;
+    };
+
     auto menu = Gio::Menu::create();
     auto sec_edit = Gio::Menu::create();
-    sec_edit->append("标注编辑 (工具栏)", "pin.annotate");
-    sec_edit->append("识别文字 (OCR)", "pin.ocr");
+    sec_edit->append_item(make_item(_("Annotate"), "pin.annotate"));
+    sec_edit->append_item(make_item(_("Recognize Text"), "pin.ocr"));
     menu->append_section(sec_edit);
 
     auto sec_io = Gio::Menu::create();
-    sec_io->append("复制图像 (Ctrl+C)", "pin.copy");
-    sec_io->append("另存为…", "pin.save");
-    sec_io->append("点击穿透 (P)", "pin.passthrough");
+    sec_io->append_item(make_item(_("Copy Image"), "pin.copy", "<Control>c"));
+    sec_io->append_item(make_item(_("Save As..."), "pin.save"));
+    sec_io->append_item(make_item(_("Click-through"), "pin.passthrough", "p"));
     menu->append_section(sec_io);
 
     auto sec_win = Gio::Menu::create();
-    sec_win->append("隐藏贴图", "pin.hide");
-    sec_win->append("销毁贴图 (Esc)", "pin.destroy");
+    sec_win->append_item(make_item(_("Hide Pin"), "pin.hide"));
+    sec_win->append_item(make_item(_("Close Pin"), "pin.destroy", "Escape"));
     menu->append_section(sec_win);
 
     context_menu_.set_menu_model(menu);
@@ -515,11 +526,11 @@ void PinWindow::save_to_file_dialog(Cairo::RefPtr<Cairo::ImageSurface> custom_su
         return;
     }
     auto dialog = Gtk::FileDialog::create();
-    dialog->set_title("另存为 PNG");
+    dialog->set_title(_("Save as PNG"));
     dialog->set_initial_name("statue_pin_" + std::to_string(id_) + ".png");
 
     auto filter = Gtk::FileFilter::create();
-    filter->set_name("PNG 图像 (*.png)");
+    filter->set_name(_("PNG Images (*.png)"));
     filter->add_mime_type("image/png");
     auto filters = Gio::ListStore<Gtk::FileFilter>::create();
     filters->append(filter);
@@ -625,7 +636,7 @@ void PinWindow::start_text_input(double widget_x, double widget_y) {
     text_entry_y_ = widget_y;
 
     active_text_entry_ = Gtk::make_managed<Gtk::Entry>();
-    active_text_entry_->set_placeholder_text("输入文字 (Enter)");
+    active_text_entry_->set_placeholder_text(_("Enter text"));
     active_text_entry_->set_width_chars(16);
     canvas_overlay_.add_overlay(*active_text_entry_);
 

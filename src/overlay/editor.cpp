@@ -1,6 +1,7 @@
 #include "overlay/editor.hpp"
 
 #include "overlay/layer_surface.hpp"
+#include "util/i18n.hpp"
 
 #include <gdk/gdkkeysyms.h>
 #include <gtkmm/eventcontrollerkey.h>
@@ -262,7 +263,7 @@ void EditorWindow::start_text_input(double doc_x, double doc_y) {
     text_entry_y_ = doc_y;
 
     active_text_entry_ = Gtk::make_managed<Gtk::Entry>();
-    active_text_entry_->set_placeholder_text("输入文字 (Enter)");
+    active_text_entry_->set_placeholder_text(_("Enter text"));
     active_text_entry_->set_width_chars(16);
     canvas_overlay_.add_overlay(*active_text_entry_);
 
