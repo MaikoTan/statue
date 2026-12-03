@@ -37,6 +37,7 @@ add_library(statue_core STATIC
     src/app/daemon.cpp
     src/capture/kwin_screenshot2.cpp
     src/model/document.cpp
+    src/overlay/annotation_toolbar.cpp
     src/overlay/editor.cpp
     src/overlay/layer_surface.cpp
     src/overlay/pin.cpp
