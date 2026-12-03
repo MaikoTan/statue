@@ -53,6 +53,7 @@
             cmake
             ninja
             pkg-config
+            gettext
             wayland-scanner
             wrapGAppsHook4
             makeWrapper
@@ -86,6 +87,7 @@
             cmake
             ninja
             pkg-config
+            gettext
             wayland-scanner
             gcc
             gdb

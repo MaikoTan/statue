@@ -63,6 +63,10 @@ target_compile_definitions(statue_core PRIVATE
     STATUE_INSTALL_ICON_DIR="${CMAKE_INSTALL_PREFIX}/share/statue/icons"
     STATUE_SOURCE_ICON_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/icons"
 )
+target_compile_definitions(statue_core PUBLIC
+    STATUE_LOCALE_DIR="${CMAKE_INSTALL_PREFIX}/share/locale"
+    STATUE_BUILD_LOCALE_DIR="${CMAKE_CURRENT_BINARY_DIR}/locale"
+)
 target_compile_options(statue_core PRIVATE -Wall -Wextra -Wpedantic)
 
 # 主可执行程序
@@ -76,6 +80,27 @@ install(TARGETS statue RUNTIME DESTINATION bin)
 install(DIRECTORY assets/icons/ DESTINATION share/statue/icons FILES_MATCHING PATTERN "*.svg")
 install(FILES data/org.statue.App.desktop DESTINATION share/applications)
 install(FILES data/org.statue.App.desktop DESTINATION share/kglobalaccel)
+
+# 编译并安装 GNU gettext 多语言翻译 (.po -> .mo)
+find_package(Gettext REQUIRED)
+file(GLOB STATUE_PO_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/po/*.po")
+set(STATUE_MO_FILES "")
+foreach(_po_file IN LISTS STATUE_PO_FILES)
+    get_filename_component(_lang "${_po_file}" NAME_WE)
+    set(_mo_dir "${CMAKE_CURRENT_BINARY_DIR}/locale/${_lang}/LC_MESSAGES")
+    set(_mo_file "${_mo_dir}/statue.mo")
+    add_custom_command(
+        OUTPUT "${_mo_file}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_mo_dir}"
+        COMMAND "${GETTEXT_MSGFMT_EXECUTABLE}" -o "${_mo_file}" "${_po_file}"
+        DEPENDS "${_po_file}"
+        COMMENT "Compiling translation ${_lang}.po"
+    )
+    list(APPEND STATUE_MO_FILES "${_mo_file}")
+    install(FILES "${_mo_file}" DESTINATION "share/locale/${_lang}/LC_MESSAGES")
+endforeach()
+add_custom_target(statue_translations ALL DEPENDS ${STATUE_MO_FILES})
+add_dependencies(statue statue_translations)
 
 # 单元测试
 enable_testing()

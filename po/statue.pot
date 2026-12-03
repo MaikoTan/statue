@@ -1,0 +1,127 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: statue 0.1.0\n"
+"POT-Creation-Date: 2026-12-03 00:00+0800\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Move / Adjust selection"
+msgstr ""
+
+msgid "Rectangle"
+msgstr ""
+
+msgid "Ellipse"
+msgstr ""
+
+msgid "Arrow"
+msgstr ""
+
+msgid "Line"
+msgstr ""
+
+msgid "Pen"
+msgstr ""
+
+msgid "Highlight"
+msgstr ""
+
+msgid "Mosaic"
+msgstr ""
+
+msgid "Text"
+msgstr ""
+
+msgid "Undo (Ctrl+Z)"
+msgstr ""
+
+msgid "Redo (Ctrl+Y)"
+msgstr ""
+
+msgid "OCR"
+msgstr ""
+
+msgid "Pin / Apply to pin"
+msgstr ""
+
+msgid "Save (Ctrl+S)"
+msgstr ""
+
+msgid "Cancel (Esc)"
+msgstr ""
+
+msgid "Copy to clipboard (Enter)"
+msgstr ""
+
+msgid "Thin / Small"
+msgstr ""
+
+msgid "Medium"
+msgstr ""
+
+msgid "Thick / Large"
+msgstr ""
+
+msgid "Outline"
+msgstr ""
+
+msgid "Fill"
+msgstr ""
+
+msgid "Annotate"
+msgstr ""
+
+msgid "Recognize Text"
+msgstr ""
+
+msgid "Copy Image"
+msgstr ""
+
+msgid "Save As..."
+msgstr ""
+
+msgid "Click-through"
+msgstr ""
+
+msgid "Hide Pin"
+msgstr ""
+
+msgid "Close Pin"
+msgstr ""
+
+msgid "Save as PNG"
+msgstr ""
+
+msgid "PNG Images (*.png)"
+msgstr ""
+
+msgid "Enter text"
+msgstr ""
+
+msgid "OCR Result"
+msgstr ""
+
+msgid "Recognizing..."
+msgstr ""
+
+msgid "Copy Text"
+msgstr ""
+
+msgid "Copied to clipboard"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "OCR failed: "
+msgstr ""
+
+msgid "No text recognized"
+msgstr ""
+
+msgid "Recognized, but failed to copy to clipboard"
+msgstr ""
+
+msgid "Recognized and copied to clipboard"
+msgstr ""
