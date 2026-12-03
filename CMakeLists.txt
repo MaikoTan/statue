@@ -45,6 +45,8 @@ target_link_libraries(statue PRIVATE statue_core)
 target_compile_options(statue PRIVATE -Wall -Wextra -Wpedantic)
 
 install(TARGETS statue RUNTIME DESTINATION bin)
+install(FILES data/org.statue.App.desktop DESTINATION share/applications)
+install(FILES data/org.statue.App.desktop DESTINATION share/kglobalaccel)
 
 # 单元测试
 enable_testing()

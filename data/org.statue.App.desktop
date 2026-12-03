@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Application
+Name=Statue
+GenericName=Screenshot and Pin Tool
+Comment=Wayland/KWin Snipaste-like screenshot, annotation, OCR, and pin tool
+Exec=statue capture
+Icon=spectacle
+Terminal=false
+Categories=Utility;Graphics;
+StartupNotify=false
+X-KDE-GlobalAccel-CommandShortcut=true
+Actions=Capture;OcrCapture;PinClipboard;TogglePins;
+
+[Desktop Action Capture]
+Name=Take Screenshot
+Exec=statue capture
+X-KDE-Shortcuts=Meta+Shift+A
+
+[Desktop Action OcrCapture]
+Name=OCR Screenshot
+Exec=statue ocr
+X-KDE-Shortcuts=Meta+Shift+O
+
+[Desktop Action PinClipboard]
+Name=Pin Clipboard Image
+Exec=statue pin-clipboard
+X-KDE-Shortcuts=Meta+Shift+P
+
+[Desktop Action TogglePins]
+Name=Toggle Pinned Windows
+Exec=statue toggle-pins
+X-KDE-Shortcuts=Meta+Shift+H
