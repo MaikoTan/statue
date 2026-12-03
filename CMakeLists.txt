@@ -14,7 +14,10 @@ find_package(nlohmann_json REQUIRED)
 
 # 核心基础库（供主程序与单元测试共享）
 add_library(statue_core STATIC
+    src/capture/kwin_screenshot2.cpp
     src/overlay/layer_surface.cpp
+    src/overlay/selection.cpp
+    src/services/clipboard.cpp
 )
 target_include_directories(statue_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
