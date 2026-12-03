@@ -19,6 +19,10 @@ namespace statue::overlay {
 namespace {
 
 const char* kToolbarCss = R"css(
+/* 贴图/编辑窗口自身不画底，避免展开工具栏后露出窗口默认底色 */
+window#statue-pin, window#statue-editor {
+    background-color: transparent;
+}
 #statue-float-toolbar, #statue-sub-toolbar {
     background-color: rgba(24, 28, 36, 0.94);
     border: 1px solid rgba(255, 255, 255, 0.16);
