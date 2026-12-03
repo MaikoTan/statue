@@ -10,6 +10,7 @@
 
 #include <gdk/gdkkeysyms.h>
 #include <giomm/init.h>
+#include <glibmm/dispatcher.h>
 #include <gtkmm/application.h>
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
@@ -20,10 +21,14 @@
 #include <gtkmm/textview.h>
 #include <gtkmm/window.h>
 
+#include <csignal>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace {
 
@@ -69,37 +74,36 @@ private:
     Gtk::DrawingArea area_;
 };
 
-// OCR 识别结果浮窗：展示识别文本并支持再次复制，按 Esc 关闭
+// OCR 识别结果浮窗：先以「正在识别」占位，识别完成后就地更新文本，支持再次复制，按 Esc 关闭
 class OcrResultWindow : public Gtk::Window {
 public:
-    OcrResultWindow(const std::string& status_msg, const std::string& text) {
+    OcrResultWindow() {
         set_title("Statue OCR");
         set_default_size(460, 260);
 
         auto* root = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 8);
         root->set_margin(12);
 
-        auto* status = Gtk::make_managed<Gtk::Label>(status_msg);
-        status->set_halign(Gtk::Align::START);
-        root->append(*status);
+        status_ = Gtk::make_managed<Gtk::Label>("正在识别…");
+        status_->set_halign(Gtk::Align::START);
+        root->append(*status_);
 
         auto* scroll = Gtk::make_managed<Gtk::ScrolledWindow>();
         scroll->set_expand(true);
-        auto* view = Gtk::make_managed<Gtk::TextView>();
-        view->set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
-        view->get_buffer()->set_text(text);
-        scroll->set_child(*view);
+        view_ = Gtk::make_managed<Gtk::TextView>();
+        view_->set_wrap_mode(Gtk::WrapMode::WORD_CHAR);
+        view_->set_editable(false);
+        scroll->set_child(*view_);
         root->append(*scroll);
 
         auto* actions = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
         actions->set_halign(Gtk::Align::END);
 
         auto* copy_btn = Gtk::make_managed<Gtk::Button>("复制文本");
-        copy_btn->signal_clicked().connect([view, status]() {
-            const auto buf = view->get_buffer();
-            const std::string content = buf->get_text();
+        copy_btn->signal_clicked().connect([this]() {
+            const std::string content = view_->get_buffer()->get_text();
             if (!content.empty() && statue::services::copy_text_to_clipboard(content)) {
-                status->set_text("已重新复制到剪贴板");
+                status_->set_text("已重新复制到剪贴板");
             }
         });
         actions->append(*copy_btn);
@@ -123,6 +127,16 @@ public:
             false);
         add_controller(key);
     }
+
+    // 识别结束后在主线程更新结果
+    void set_result(const std::string& status, const std::string& text) {
+        status_->set_text(status);
+        view_->get_buffer()->set_text(text);
+    }
+
+private:
+    Gtk::Label* status_ = nullptr;
+    Gtk::TextView* view_ = nullptr;
 };
 
 void print_help() {
@@ -174,37 +188,74 @@ void start_capture_flow(Gtk::Application& app,
         memory.push(png, surf->get_width(), surf->get_height());
     };
 
-    auto run_ocr = [&app, exit_code](const Cairo::RefPtr<Cairo::ImageSurface>& exported) {
-        std::string status = "已识别并复制到剪贴板";
-        std::string text;
-        try {
-            text = statue::services::recognize_text_ocr(exported);
-            if (!text.empty()) {
-                if (!statue::services::copy_text_to_clipboard(text)) {
-                    status = "识别成功，但复制到剪贴板失败";
-                }
-                std::cout << "OCR copied:\n" << text << "\n";
-            } else {
-                status = "未识别到文字";
-                std::cerr << "OCR recognized no text\n";
-            }
-        } catch (const std::exception& e) {
-            status = std::string("OCR 识别失败: ") + e.what();
-            std::cerr << "OCR failed: " << e.what() << "\n";
-            if (exit_code) {
-                *exit_code = 1;
-            }
-        }
-        auto* ocr_win = Gtk::make_managed<OcrResultWindow>(status, text);
+    // OCR 可能耗时数百毫秒以上，放到后台线程执行，避免阻塞 GTK 主循环造成冻结
+    auto run_ocr = [&app, exit_code](Cairo::RefPtr<Cairo::ImageSurface> exported) {
+        // 先创建结果窗口（同时让 GtkApplication 保持存活），稍后就地更新结果
+        auto* ocr_win = Gtk::make_managed<OcrResultWindow>();
         app.add_window(*ocr_win);
         ocr_win->present();
+
+        struct OcrOutcome {
+            std::mutex mu;
+            std::string text;
+            std::string error;
+        };
+        auto outcome = std::make_shared<OcrOutcome>();
+        auto dispatcher = std::make_shared<Glib::Dispatcher>();
+        dispatcher->connect(sigc::track_obj(
+            [outcome, ocr_win, exit_code]() {
+                std::string text;
+                std::string error;
+                {
+                    std::lock_guard<std::mutex> lock(outcome->mu);
+                    text = outcome->text;
+                    error = outcome->error;
+                }
+                std::string status;
+                if (!error.empty()) {
+                    status = "OCR 识别失败: " + error;
+                    std::cerr << "OCR failed: " << error << "\n";
+                    if (exit_code) {
+                        *exit_code = 1;
+                    }
+                } else if (text.empty()) {
+                    status = "未识别到文字";
+                    std::cerr << "OCR recognized no text\n";
+                } else if (!statue::services::copy_text_to_clipboard(text)) {
+                    status = "识别完成，但复制到剪贴板失败";
+                    std::cout << text << "\n";
+                } else {
+                    status = "已识别并复制到剪贴板";
+                    std::cout << "OCR copied:\n" << text << "\n";
+                }
+                ocr_win->set_result(status, text);
+            },
+            *ocr_win));
+
+        std::thread([exported = std::move(exported), outcome, dispatcher]() {
+            std::string text;
+            std::string error;
+            try {
+                text = statue::services::recognize_text_ocr(exported);
+            } catch (const std::exception& e) {
+                error = e.what();
+            } catch (...) {
+                error = "unknown error";
+            }
+            {
+                std::lock_guard<std::mutex> lock(outcome->mu);
+                outcome->text = std::move(text);
+                outcome->error = std::move(error);
+            }
+            dispatcher->emit();
+        }).detach();
     };
 
     statue::overlay::SelectionWindow::Callbacks cb;
     cb.on_copy = [output_path, quick_mode, ocr_only, exit_code, record_to_memory, run_ocr](
                      Cairo::RefPtr<Cairo::ImageSurface> exported, statue::util::RectI) {
         if (ocr_only) {
-            run_ocr(exported);
+            run_ocr(std::move(exported));
             return;
         }
         auto png = statue::services::encode_surface_to_png(exported);
@@ -242,7 +293,7 @@ void start_capture_flow(Gtk::Application& app,
         }
     };
     cb.on_ocr = [run_ocr](Cairo::RefPtr<Cairo::ImageSurface> exported, statue::util::RectI) {
-        run_ocr(exported);
+        run_ocr(std::move(exported));
     };
 
     auto* win = Gtk::make_managed<statue::overlay::SelectionWindow>(
@@ -323,6 +374,9 @@ int run_capture_full(std::optional<std::string> output_path) {
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    // 忽略 SIGPIPE：OCR/剪贴板子进程提前退出时写入管道会触发 EPIPE，
+    // 默认处置会直接终止进程（表现为点击按钮后闪退），改为按错误返回值处理
+    std::signal(SIGPIPE, SIG_IGN);
     if (argc > 1) {
         const std::string_view arg1 = argv[1];
         if (arg1 == "--version" || arg1 == "-v") {

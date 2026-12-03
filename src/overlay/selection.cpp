@@ -1322,12 +1322,18 @@ void SelectionWindow::finish_with(
     }
     const auto phys = util::logical_rect_to_physical(selection_, scale_);
     auto result = export_selection_surface();
+    // 先触发回调（可能创建新窗口保持 GtkApplication 存活/展示结果），再关闭本 overlay，
+    // 否则关闭最后一个窗口会使应用立即退出，后续回调创建的结果窗口不会被显示
+    if (result && cb) {
+        try {
+            cb(std::move(result), phys);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "selection callback failed: %s\n", e.what());
+        }
+    }
     if (close_window) {
         snapshot_.reset();
         close();
-    }
-    if (result && cb) {
-        cb(std::move(result), phys);
     }
 }
 
