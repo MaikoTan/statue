@@ -88,9 +88,13 @@ void ScreenshotDocument::render_command(const Cairo::RefPtr<Cairo::Context>& cr,
     switch (cmd.type) {
         case ToolType::Rect:
             cr->set_source_rgba(cmd.color.r, cmd.color.g, cmd.color.b, cmd.color.a);
-            cr->set_line_width(cmd.line_width);
             cr->rectangle(x1, y1, w, h);
-            cr->stroke();
+            if (cmd.filled) {
+                cr->fill();
+            } else {
+                cr->set_line_width(cmd.line_width);
+                cr->stroke();
+            }
             break;
 
         case ToolType::Ellipse: {
@@ -103,8 +107,12 @@ void ScreenshotDocument::render_command(const Cairo::RefPtr<Cairo::Context>& cr,
             cr->scale(w * 0.5, h * 0.5);
             cr->arc(0.0, 0.0, 1.0, 0.0, 2.0 * M_PI);
             cr->restore();
-            cr->set_line_width(cmd.line_width);
-            cr->stroke();
+            if (cmd.filled) {
+                cr->fill();
+            } else {
+                cr->set_line_width(cmd.line_width);
+                cr->stroke();
+            }
             break;
         }
 
