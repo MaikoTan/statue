@@ -47,11 +47,15 @@ public:
         std::function<void()> on_copy;
         std::function<void()> on_close;
         std::function<void()> on_request_eyedropper;
+        std::function<void()> on_element_mode_changed;
     };
 
     AnnotationToolbar(bool include_move_tool, Callbacks callbacks);
 
     [[nodiscard]] std::optional<model::ToolType> active_tool() const noexcept { return active_tool_; }
+    // 元素选择/编辑模式（与绘制工具互斥：切到绘制工具会自动关闭）
+    [[nodiscard]] bool element_mode() const noexcept { return element_mode_; }
+    void set_element_mode(bool enabled);
     [[nodiscard]] model::ColorRGBA active_color() const noexcept { return active_color_; }
     [[nodiscard]] double line_width() const noexcept;
     [[nodiscard]] double font_size() const noexcept;
@@ -112,11 +116,15 @@ private:
     bool updating_color_ui_ = false;
 
     Gtk::ToggleButton* group_head_ = nullptr;
+    Gtk::ToggleButton* element_btn_ = nullptr;
     Gtk::Button* undo_btn_ = nullptr;
     Gtk::Button* redo_btn_ = nullptr;
     std::vector<Gtk::Button*> color_btns_;
 
     std::optional<model::ToolType> active_tool_;
+    // 元素模式下暂存的绘制工具（退出元素模式时恢复）
+    std::optional<model::ToolType> last_tool_;
+    bool element_mode_ = false;
     model::ColorRGBA active_color_{0.94, 0.27, 0.27, 1.0};
     double size_value_ = 4.0;
     bool active_filled_ = false;

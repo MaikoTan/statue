@@ -75,6 +75,7 @@ struct DrawCommand {
     MosaicShape mosaic_shape = MosaicShape::Rect;
     double mosaic_blur_radius = 6.0;
     double mosaic_brush_radius = 12.0;
+    double rotation = 0.0;  // 绕包围盒中心的旋转角（弧度）
 };
 
 }  // namespace statue::model

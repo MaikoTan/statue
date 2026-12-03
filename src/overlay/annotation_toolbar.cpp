@@ -1,4 +1,6 @@
 #include "overlay/annotation_toolbar.hpp"
+
+#include "model/geometry.hpp"
 #include "model/mosaic.hpp"
 #include "util/i18n.hpp"
 
@@ -100,6 +102,7 @@ constexpr std::array<model::ColorRGBA, 6> kPalette{{
 
 enum class IconKind {
     Move,
+    Select,
     Rect,
     Ellipse,
     Line,
@@ -122,6 +125,7 @@ enum class IconKind {
 const char* icon_filename(IconKind kind) {
     switch (kind) {
         case IconKind::Move: return "move.svg";
+        case IconKind::Select: return "select.svg";
         case IconKind::Rect: return "rect.svg";
         case IconKind::Ellipse: return "ellipse.svg";
         case IconKind::Line: return "line.svg";
@@ -489,6 +493,19 @@ void render_draw_command(const Cairo::RefPtr<Cairo::Context>& cr,
     const double w = std::abs(ex - sx);
     const double h = std::abs(ey - sy);
 
+    // 绕包围盒中心旋转（马赛克按几何坐标绘制/取样，不支持旋转）
+    const auto bbox = model::command_bbox(cmd);
+    const bool apply_rotation =
+        cmd.rotation != 0.0 && cmd.type != model::ToolType::Mosaic;
+    if (apply_rotation) {
+        const double ccx = ox + bbox.cx();
+        const double ccy = oy + bbox.cy();
+        cr->save();
+        cr->translate(ccx, ccy);
+        cr->rotate(cmd.rotation);
+        cr->translate(-ccx, -ccy);
+    }
+
     switch (cmd.type) {
         case model::ToolType::Rect:
             cr->save();
@@ -620,6 +637,10 @@ void render_draw_command(const Cairo::RefPtr<Cairo::Context>& cr,
             }
             break;
     }
+
+    if (apply_rotation) {
+        cr->restore();
+    }
 }
 
 AnnotationToolbar::AnnotationToolbar(bool include_move_tool, Callbacks callbacks)
@@ -635,6 +656,18 @@ AnnotationToolbar::AnnotationToolbar(bool include_move_tool, Callbacks callbacks
 
     sync_hsv_from_active_color();
     update_sub_toolbar_visibility();
+}
+
+void AnnotationToolbar::set_element_mode(bool enabled) {
+    if (element_mode_ == enabled) {
+        return;
+    }
+    if (element_btn_) {
+        element_btn_->set_active(enabled);
+    } else {
+        element_mode_ = enabled;
+        update_sub_toolbar_visibility();
+    }
 }
 
 double AnnotationToolbar::line_width() const noexcept {
@@ -695,6 +728,9 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
         move_btn->set_active(true);
         move_btn->signal_toggled().connect([this, move_btn]() {
             if (move_btn->get_active()) {
+                if (element_btn_ && element_btn_->get_active()) {
+                    element_btn_->set_active(false);
+                }
                 active_tool_.reset();
                 update_sub_toolbar_visibility();
                 if (callbacks_.on_tool_changed) {
@@ -704,6 +740,24 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
         });
         group_head_ = move_btn;
         toolbar_.append(*move_btn);
+
+        // 元素选择/编辑模式：与绘制工具互斥，拖动/缩放/旋转已添加的标注元素
+        element_btn_ = Gtk::make_managed<Gtk::ToggleButton>();
+        element_btn_->set_child(*make_icon(IconKind::Select));
+        element_btn_->set_tooltip_text(_("Select / Edit elements"));
+        element_btn_->signal_toggled().connect([this]() {
+            element_mode_ = element_btn_->get_active();
+            if (element_mode_) {
+                active_tool_.reset();
+            } else if (last_tool_.has_value()) {
+                active_tool_ = last_tool_;
+            }
+            update_sub_toolbar_visibility();
+            if (callbacks_.on_element_mode_changed) {
+                callbacks_.on_element_mode_changed();
+            }
+        });
+        toolbar_.append(*element_btn_);
         toolbar_.append(*Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::VERTICAL));
     }
 
@@ -731,12 +785,17 @@ void AnnotationToolbar::setup_main_toolbar(bool include_move_tool) {
             group_head_ = btn;
             btn->set_active(true);
             active_tool_ = t.type;
+            last_tool_ = t.type;
         } else {
             btn->set_group(*group_head_);
         }
         btn->signal_toggled().connect([this, btn, type = t.type]() {
             if (btn->get_active()) {
+                if (element_btn_ && element_btn_->get_active()) {
+                    element_btn_->set_active(false);
+                }
                 active_tool_ = type;
+                last_tool_ = type;
                 update_sub_toolbar_visibility();
                 if (callbacks_.on_tool_changed) {
                     callbacks_.on_tool_changed();

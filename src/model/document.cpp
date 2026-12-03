@@ -1,5 +1,6 @@
 #include "model/document.hpp"
 
+#include "model/geometry.hpp"
 #include "model/mosaic.hpp"
 
 #include <pangomm/fontdescription.h>
@@ -143,6 +144,16 @@ void ScreenshotDocument::render_command(const Cairo::RefPtr<Cairo::Context>& cr,
     const double w = x2 - x1;
     const double h = y2 - y1;
 
+    // 绕包围盒中心旋转（马赛克按几何坐标绘制/取样，不支持旋转）
+    const auto bbox = command_bbox(cmd);
+    const bool apply_rotation = cmd.rotation != 0.0 && cmd.type != ToolType::Mosaic;
+    if (apply_rotation) {
+        cr->save();
+        cr->translate(bbox.cx(), bbox.cy());
+        cr->rotate(cmd.rotation);
+        cr->translate(-bbox.cx(), -bbox.cy());
+    }
+
     switch (cmd.type) {
         case ToolType::Rect:
             cr->save();
@@ -273,6 +284,10 @@ void ScreenshotDocument::render_command(const Cairo::RefPtr<Cairo::Context>& cr,
                 cr->restore();
             }
             break;
+    }
+
+    if (apply_rotation) {
+        cr->restore();
     }
 }
 
