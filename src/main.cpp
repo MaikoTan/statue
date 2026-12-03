@@ -156,6 +156,81 @@ void print_help() {
               << "  statue overlay-test                Launch layer-shell overlay test window\n";
 }
 
+// 后台异步执行 OCR 并弹出结果窗口，避免阻塞 GTK 主循环
+void run_ocr_async(Gtk::Application& app,
+                   Cairo::RefPtr<Cairo::ImageSurface> exported,
+                   int* exit_code = nullptr) {
+    auto* ocr_win = Gtk::make_managed<OcrResultWindow>();
+    app.add_window(*ocr_win);
+    ocr_win->present();
+
+    struct OcrOutcome {
+        std::mutex mu;
+        std::string text;
+        std::string error;
+    };
+    auto outcome = std::make_shared<OcrOutcome>();
+    auto dispatcher = std::make_shared<Glib::Dispatcher>();
+    dispatcher->connect(sigc::track_obj(
+        [outcome, ocr_win, exit_code]() {
+            std::string text;
+            std::string error;
+            {
+                std::lock_guard<std::mutex> lock(outcome->mu);
+                text = outcome->text;
+                error = outcome->error;
+            }
+            std::string status;
+            if (!error.empty()) {
+                status = "OCR 识别失败: " + error;
+                std::cerr << "OCR failed: " << error << "\n";
+                if (exit_code) {
+                    *exit_code = 1;
+                }
+            } else if (text.empty()) {
+                status = "未识别到文字";
+                std::cerr << "OCR recognized no text\n";
+            } else if (!statue::services::copy_text_to_clipboard(text)) {
+                status = "识别完成，但复制到剪贴板失败";
+                std::cout << text << "\n";
+            } else {
+                status = "已识别并复制到剪贴板";
+                std::cout << "OCR copied:\n" << text << "\n";
+            }
+            ocr_win->set_result(status, text);
+        },
+        *ocr_win));
+
+    std::thread([exported = std::move(exported), outcome, dispatcher]() {
+        std::string text;
+        std::string error;
+        try {
+            text = statue::services::recognize_text_ocr(exported);
+        } catch (const std::exception& e) {
+            error = e.what();
+        } catch (...) {
+            error = "unknown error";
+        }
+        {
+            std::lock_guard<std::mutex> lock(outcome->mu);
+            outcome->text = std::move(text);
+            outcome->error = std::move(error);
+        }
+        dispatcher->emit();
+    }).detach();
+}
+
+// 为贴图管理器绑定右键菜单/工具栏中的 OCR 回调
+void wire_pin_callbacks(Gtk::Application& app,
+                        statue::overlay::PinManager& pin_manager,
+                        int* exit_code = nullptr) {
+    statue::overlay::PinManager::Callbacks cb;
+    cb.on_ocr = [&app, exit_code](Cairo::RefPtr<Cairo::ImageSurface> surf) {
+        run_ocr_async(app, std::move(surf), exit_code);
+    };
+    pin_manager.set_callbacks(std::move(cb));
+}
+
 void start_capture_flow(Gtk::Application& app,
                         statue::overlay::PinManager& pin_manager,
                         statue::services::MemoryStack& memory,
@@ -188,67 +263,8 @@ void start_capture_flow(Gtk::Application& app,
         memory.push(png, surf->get_width(), surf->get_height());
     };
 
-    // OCR 可能耗时数百毫秒以上，放到后台线程执行，避免阻塞 GTK 主循环造成冻结
     auto run_ocr = [&app, exit_code](Cairo::RefPtr<Cairo::ImageSurface> exported) {
-        // 先创建结果窗口（同时让 GtkApplication 保持存活），稍后就地更新结果
-        auto* ocr_win = Gtk::make_managed<OcrResultWindow>();
-        app.add_window(*ocr_win);
-        ocr_win->present();
-
-        struct OcrOutcome {
-            std::mutex mu;
-            std::string text;
-            std::string error;
-        };
-        auto outcome = std::make_shared<OcrOutcome>();
-        auto dispatcher = std::make_shared<Glib::Dispatcher>();
-        dispatcher->connect(sigc::track_obj(
-            [outcome, ocr_win, exit_code]() {
-                std::string text;
-                std::string error;
-                {
-                    std::lock_guard<std::mutex> lock(outcome->mu);
-                    text = outcome->text;
-                    error = outcome->error;
-                }
-                std::string status;
-                if (!error.empty()) {
-                    status = "OCR 识别失败: " + error;
-                    std::cerr << "OCR failed: " << error << "\n";
-                    if (exit_code) {
-                        *exit_code = 1;
-                    }
-                } else if (text.empty()) {
-                    status = "未识别到文字";
-                    std::cerr << "OCR recognized no text\n";
-                } else if (!statue::services::copy_text_to_clipboard(text)) {
-                    status = "识别完成，但复制到剪贴板失败";
-                    std::cout << text << "\n";
-                } else {
-                    status = "已识别并复制到剪贴板";
-                    std::cout << "OCR copied:\n" << text << "\n";
-                }
-                ocr_win->set_result(status, text);
-            },
-            *ocr_win));
-
-        std::thread([exported = std::move(exported), outcome, dispatcher]() {
-            std::string text;
-            std::string error;
-            try {
-                text = statue::services::recognize_text_ocr(exported);
-            } catch (const std::exception& e) {
-                error = e.what();
-            } catch (...) {
-                error = "unknown error";
-            }
-            {
-                std::lock_guard<std::mutex> lock(outcome->mu);
-                outcome->text = std::move(text);
-                outcome->error = std::move(error);
-            }
-            dispatcher->emit();
-        }).detach();
+        run_ocr_async(app, std::move(exported), exit_code);
     };
 
     statue::overlay::SelectionWindow::Callbacks cb;
@@ -310,6 +326,7 @@ int run_daemon(char* argv[]) {
 
     app->signal_activate().connect([&]() {
         app->hold();
+        wire_pin_callbacks(*app, pin_manager);
         statue::app::DaemonHandlers handlers;
         handlers.on_capture = [&]() {
             start_capture_flow(*app, pin_manager, memory, std::nullopt, false, false);
@@ -418,6 +435,7 @@ int main(int argc, char* argv[]) {
             statue::overlay::PinManager pin_manager;
             statue::services::MemoryStack memory;
             app->signal_activate().connect([&]() {
+                wire_pin_callbacks(*app, pin_manager, &exit_code);
                 start_capture_flow(
                     *app, pin_manager, memory, output_path, quick_mode, ocr_only, &exit_code);
             });
@@ -457,6 +475,7 @@ int main(int argc, char* argv[]) {
             auto app = Gtk::Application::create("org.statue.App");
             statue::overlay::PinManager pin_manager;
             app->signal_activate().connect([&]() {
+                wire_pin_callbacks(*app, pin_manager);
                 if (auto* pin = pin_manager.create_pin(
                         std::move(surf), std::move(*png), 1.0, 120, 120)) {
                     app->add_window(*pin);
@@ -505,6 +524,7 @@ int main(int argc, char* argv[]) {
             auto app = Gtk::Application::create("org.statue.App");
             statue::overlay::PinManager pin_manager;
             app->signal_activate().connect([&]() {
+                wire_pin_callbacks(*app, pin_manager);
                 if (auto* pin = pin_manager.create_pin(
                         std::move(surf), std::move(*png), 1.0, 120, 120)) {
                     app->add_window(*pin);

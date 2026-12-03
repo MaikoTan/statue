@@ -4,13 +4,18 @@
 #include "services/clipboard.hpp"
 
 #include <gdk/gdkkeysyms.h>
+#include <giomm/liststore.h>
 #include <gtkmm/eventcontrollerkey.h>
+#include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/eventcontrollerscroll.h>
+#include <gtkmm/filedialog.h>
+#include <gtkmm/filefilter.h>
 #include <gtkmm/gestureclick.h>
 #include <gtkmm/gesturedrag.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace statue::overlay {
 
@@ -27,6 +32,8 @@ PinWindow::PinWindow(std::uint64_t id,
     , base_scale_(base_scale > 0.0 ? base_scale : 1.0)
     , pos_x_(init_x)
     , pos_y_(init_y)
+    , pos_x_d_(static_cast<double>(init_x))
+    , pos_y_d_(static_cast<double>(init_y))
     , last_used_(std::chrono::steady_clock::now())
     , manager_(manager) {
     if (surface_) {
@@ -49,25 +56,187 @@ PinWindow::PinWindow(std::uint64_t id,
     cfg.keyboard_mode = KeyboardMode::OnDemand;
     configure_overlay_window(*this, cfg);
 
-    update_size();
-    area_.set_draw_func(sigc::mem_fun(*this, &PinWindow::on_draw));
-    set_child(area_);
+    ensure_toolbar_css(get_display());
 
-    // 左键拖拽移动贴图位置
+    area_.set_halign(Gtk::Align::START);
+    area_.set_valign(Gtk::Align::START);
+    area_.set_draw_func(sigc::mem_fun(*this, &PinWindow::on_draw));
+
+    canvas_overlay_.set_halign(Gtk::Align::START);
+    canvas_overlay_.set_valign(Gtk::Align::START);
+    canvas_overlay_.set_child(area_);
+    canvas_overlay_.signal_get_child_position().connect(
+        [this](Gtk::Widget* widget, Gdk::Rectangle& alloc) -> bool {
+            if (active_text_entry_ && widget == active_text_entry_) {
+                int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
+                int ignore1 = 0, ignore2 = 0;
+                active_text_entry_->measure(
+                    Gtk::Orientation::HORIZONTAL, -1, min_w, nat_w, ignore1, ignore2);
+                const int ew = std::max(min_w, nat_w);
+                active_text_entry_->measure(
+                    Gtk::Orientation::VERTICAL, ew, min_h, nat_h, ignore1, ignore2);
+                const int eh = std::max(min_h, nat_h);
+                alloc.set_x(static_cast<int>(std::lround(text_entry_x_)));
+                alloc.set_y(static_cast<int>(std::lround(text_entry_y_)));
+                alloc.set_width(ew);
+                alloc.set_height(eh);
+                return true;
+            }
+            return false;
+        },
+        false);
+
+    AnnotationToolbar::Callbacks tcb;
+    tcb.on_tool_changed = [this]() {
+        commit_text_input();
+        area_.set_cursor(
+            (annotating_ && toolbar_->active_tool().has_value()) ? "crosshair" : "default");
+        update_size();
+    };
+    tcb.on_undo = [this]() {
+        if (cmd_cursor_ > 0) {
+            --cmd_cursor_;
+            update_undo_redo_state();
+            area_.queue_draw();
+        }
+    };
+    tcb.on_redo = [this]() {
+        if (cmd_cursor_ < commands_.size()) {
+            ++cmd_cursor_;
+            update_undo_redo_state();
+            area_.queue_draw();
+        }
+    };
+    tcb.on_ocr = [this]() {
+        commit_text_input();
+        if (manager_ && manager_->callbacks().on_ocr) {
+            if (auto exported = export_annotated_surface()) {
+                manager_->callbacks().on_ocr(std::move(exported));
+            }
+        }
+    };
+    tcb.on_pin = [this]() { bake_annotations_and_close_toolbar(); };
+    tcb.on_save = [this]() {
+        commit_text_input();
+        auto exported = export_annotated_surface();
+        bake_annotations_and_close_toolbar();
+        save_to_file_dialog(std::move(exported));
+    };
+    tcb.on_copy = [this]() {
+        commit_text_input();
+        auto exported = export_annotated_surface();
+        if (exported) {
+            auto png = services::encode_surface_to_png(exported);
+            services::copy_png_to_clipboard(png);
+            replace_surface(std::move(exported), std::move(png));
+        }
+        commands_.clear();
+        cmd_cursor_ = 0;
+        update_undo_redo_state();
+        annotating_ = false;
+        toolbar_->set_visible(false);
+        area_.set_cursor("default");
+        update_size();
+    };
+    tcb.on_close = [this]() { bake_annotations_and_close_toolbar(); };
+
+    toolbar_ = Gtk::make_managed<AnnotationToolbar>(true, std::move(tcb));
+    toolbar_->set_halign(Gtk::Align::START);
+    toolbar_->set_visible(false);
+
+    root_box_.append(canvas_overlay_);
+    root_box_.append(*toolbar_);
+    set_child(root_box_);
+
+    update_size();
+    setup_context_menu();
+
+    // 记录鼠标在贴图内的局部坐标，供滚轮以鼠标为中心缩放
+    auto motion = Gtk::EventControllerMotion::create();
+    motion->signal_motion().connect([this](double x, double y) {
+        mouse_x_ = x;
+        mouse_y_ = y;
+        has_mouse_ = true;
+    });
+    area_.add_controller(motion);
+
+    // 左键拖拽：处于标注工具模式时绘制标注，否则移动贴图位置（增量累加避免闪烁）
     auto drag = Gtk::GestureDrag::create();
     drag->set_button(GDK_BUTTON_PRIMARY);
-    drag->signal_drag_begin().connect([this](double, double) {
-        drag_origin_x_ = pos_x_;
-        drag_origin_y_ = pos_y_;
+    drag->signal_drag_begin().connect([this](double x, double y) {
+        if (annotating_ && toolbar_->active_tool().has_value()) {
+            const auto tool = *toolbar_->active_tool();
+            if (tool == model::ToolType::Text) {
+                drawing_ = false;
+                return;
+            }
+            cancel_text_input();
+            drawing_ = true;
+            const double inv_scale = base_scale_ / zoom_;
+            model::DrawCommand cmd;
+            cmd.type = tool;
+            cmd.color = toolbar_->active_color();
+            cmd.line_width = toolbar_->line_width();
+            cmd.mosaic_block_size = toolbar_->mosaic_block_size();
+            cmd.filled = toolbar_->filled();
+            cmd.start = {std::clamp(x * inv_scale, 0.0, static_cast<double>(img_width_)),
+                         std::clamp(y * inv_scale, 0.0, static_cast<double>(img_height_))};
+            cmd.end = cmd.start;
+            if (tool == model::ToolType::Freehand) {
+                cmd.points.push_back(cmd.start);
+            }
+            preview_cmd_ = std::move(cmd);
+            area_.queue_draw();
+            return;
+        }
+
+        drawing_ = false;
+        pos_x_d_ = static_cast<double>(pos_x_);
+        pos_y_d_ = static_cast<double>(pos_y_);
     });
-    drag->signal_drag_update().connect([this](double dx, double dy) {
-        pos_x_ = drag_origin_x_ + static_cast<int>(std::lround(dx));
-        pos_y_ = drag_origin_y_ + static_cast<int>(std::lround(dy));
-        set_overlay_margins(*this, pos_x_, pos_y_);
+    drag->signal_drag_update().connect([this, drag_raw = drag.get()](double dx, double dy) {
+        if (drawing_ && preview_cmd_) {
+            double sx = 0.0, sy = 0.0;
+            drag_raw->get_start_point(sx, sy);
+            const double inv_scale = base_scale_ / zoom_;
+            const model::Point2D cur{
+                std::clamp((sx + dx) * inv_scale, 0.0, static_cast<double>(img_width_)),
+                std::clamp((sy + dy) * inv_scale, 0.0, static_cast<double>(img_height_))};
+            preview_cmd_->end = cur;
+            if (preview_cmd_->type == model::ToolType::Freehand) {
+                preview_cmd_->points.push_back(cur);
+            }
+            area_.queue_draw();
+            return;
+        }
+
+        pos_x_d_ += dx;
+        pos_y_d_ += dy;
+        const int nx = static_cast<int>(std::lround(pos_x_d_));
+        const int ny = static_cast<int>(std::lround(pos_y_d_));
+        if (nx != pos_x_ || ny != pos_y_) {
+            pos_x_ = nx;
+            pos_y_ = ny;
+            set_overlay_margins(*this, pos_x_, pos_y_);
+        }
+    });
+    drag->signal_drag_end().connect([this](double, double) {
+        if (drawing_ && preview_cmd_) {
+            if (cmd_cursor_ < commands_.size()) {
+                commands_.erase(commands_.begin() + static_cast<std::ptrdiff_t>(cmd_cursor_),
+                                commands_.end());
+            }
+            commands_.push_back(std::move(*preview_cmd_));
+            cmd_cursor_ = commands_.size();
+            preview_cmd_.reset();
+            drawing_ = false;
+            update_undo_redo_state();
+            area_.queue_draw();
+        }
     });
     area_.add_controller(drag);
 
-    // 滚轮缩放；按住 Ctrl + 滚轮调节透明度
+    // 滚轮以鼠标位置为中心缩放；按住 Ctrl + 滚轮调节透明度
     auto scroll = Gtk::EventControllerScroll::create();
     scroll->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
     scroll->signal_scroll().connect(
@@ -79,8 +248,29 @@ PinWindow::PinWindow(std::uint64_t id,
                 opacity_ = std::clamp(opacity_ - dy * 0.08, 0.15, 1.0);
                 area_.queue_draw();
             } else {
+                const double old_w = std::max(1.0, (img_width_ / base_scale_) * zoom_);
+                const double old_h = std::max(1.0, (img_height_ / base_scale_) * zoom_);
                 const double factor = (dy < 0) ? 1.1 : (1.0 / 1.1);
-                zoom_ = std::clamp(zoom_ * factor, 0.2, 5.0);
+                const double new_zoom = std::clamp(zoom_ * factor, 0.2, 5.0);
+                if (std::abs(new_zoom - zoom_) < 1e-6) {
+                    return true;
+                }
+                const double new_w = std::max(24.0, (img_width_ / base_scale_) * new_zoom);
+                const double new_h = std::max(24.0, (img_height_ / base_scale_) * new_zoom);
+
+                const double anchor_x = has_mouse_ ? mouse_x_ : (old_w * 0.5);
+                const double anchor_y = has_mouse_ ? mouse_y_ : (old_h * 0.5);
+                pos_x_d_ -= anchor_x * (new_w - old_w) / old_w;
+                pos_y_d_ -= anchor_y * (new_h - old_h) / old_h;
+                if (has_mouse_) {
+                    mouse_x_ *= new_w / old_w;
+                    mouse_y_ *= new_h / old_h;
+                }
+
+                pos_x_ = static_cast<int>(std::lround(pos_x_d_));
+                pos_y_ = static_cast<int>(std::lround(pos_y_d_));
+                zoom_ = new_zoom;
+                set_overlay_margins(*this, pos_x_, pos_y_);
                 update_size();
                 area_.queue_draw();
             }
@@ -89,25 +279,47 @@ PinWindow::PinWindow(std::uint64_t id,
         false);
     area_.add_controller(scroll);
 
-    // 中键单击关闭贴图
+    // 左键文字输入、中键关闭、右键弹出操作菜单
     auto click = Gtk::GestureClick::create();
-    click->set_button(GDK_BUTTON_MIDDLE);
-    click->signal_pressed().connect([this](int, double, double) {
-        if (manager_) {
-            manager_->remove_pin(id_);
-        } else {
-            close();
+    click->set_button(0);
+    click->signal_pressed().connect([this, click_raw = click.get()](int, double x, double y) {
+        const guint btn = click_raw->get_current_button();
+        if (btn == GDK_BUTTON_PRIMARY && annotating_ &&
+            toolbar_->active_tool() == model::ToolType::Text) {
+            start_text_input(x, y);
+        } else if (btn == GDK_BUTTON_MIDDLE) {
+            if (manager_) {
+                manager_->remove_pin(id_);
+            } else {
+                close();
+            }
+        } else if (btn == GDK_BUTTON_SECONDARY) {
+            Gdk::Rectangle rect(static_cast<int>(std::lround(x)),
+                               static_cast<int>(std::lround(y)),
+                               1, 1);
+            context_menu_.set_pointing_to(rect);
+            context_menu_.popup();
         }
     });
     area_.add_controller(click);
 
-    // 快捷键：Esc 关闭，Ctrl+C 复制，P 切换点击穿透
+    // 快捷键：标注模式下 Esc 退出工具栏，否则销毁；Ctrl+Z/Y 撤销重做；Ctrl+C 复制；P 穿透
     auto key = Gtk::EventControllerKey::create();
     key->signal_key_pressed().connect(
         [this](guint keyval, guint, Gdk::ModifierType state) -> bool {
+            if (active_text_entry_) {
+                return false;
+            }
             const bool ctrl =
                 (state & Gdk::ModifierType::CONTROL_MASK) == Gdk::ModifierType::CONTROL_MASK;
+            const bool shift =
+                (state & Gdk::ModifierType::SHIFT_MASK) == Gdk::ModifierType::SHIFT_MASK;
+
             if (keyval == GDK_KEY_Escape) {
+                if (annotating_) {
+                    bake_annotations_and_close_toolbar();
+                    return true;
+                }
                 if (manager_) {
                     manager_->remove_pin(id_);
                 } else {
@@ -115,18 +327,234 @@ PinWindow::PinWindow(std::uint64_t id,
                 }
                 return true;
             }
+            if (annotating_ && ctrl && (keyval == GDK_KEY_z || keyval == GDK_KEY_Z)) {
+                if (shift) {
+                    if (cmd_cursor_ < commands_.size()) {
+                        ++cmd_cursor_;
+                    }
+                } else {
+                    if (cmd_cursor_ > 0) {
+                        --cmd_cursor_;
+                    }
+                }
+                update_undo_redo_state();
+                area_.queue_draw();
+                return true;
+            }
+            if (annotating_ && ctrl && (keyval == GDK_KEY_y || keyval == GDK_KEY_Y)) {
+                if (cmd_cursor_ < commands_.size()) {
+                    ++cmd_cursor_;
+                    update_undo_redo_state();
+                    area_.queue_draw();
+                }
+                return true;
+            }
             if (ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C)) {
-                services::copy_png_to_clipboard(png_bytes_);
+                if (annotating_) {
+                    commit_text_input();
+                    auto exported = export_annotated_surface();
+                    if (exported) {
+                        auto png = services::encode_surface_to_png(exported);
+                        services::copy_png_to_clipboard(png);
+                        replace_surface(std::move(exported), std::move(png));
+                    }
+                    commands_.clear();
+                    cmd_cursor_ = 0;
+                    update_undo_redo_state();
+                    annotating_ = false;
+                    toolbar_->set_visible(false);
+                    area_.set_cursor("default");
+                    update_size();
+                } else {
+                    if (png_bytes_.empty()) {
+                        if (auto surf = ensure_surface()) {
+                            png_bytes_ = services::encode_surface_to_png(surf);
+                        }
+                    }
+                    services::copy_png_to_clipboard(png_bytes_);
+                }
                 return true;
             }
             if (keyval == GDK_KEY_p || keyval == GDK_KEY_P) {
-                set_passthrough(!passthrough_);
-                return true;
+                if (!annotating_) {
+                    set_passthrough(!passthrough_);
+                    return true;
+                }
             }
             return false;
         },
         false);
     add_controller(key);
+}
+
+PinWindow::~PinWindow() {
+    context_menu_.unparent();
+}
+
+void PinWindow::setup_context_menu() {
+    action_group_ = Gio::SimpleActionGroup::create();
+
+    action_group_->add_action("annotate", [this]() { set_annotating(!annotating_); });
+    action_group_->add_action("copy", [this]() {
+        if (annotating_) {
+            commit_text_input();
+            auto exported = export_annotated_surface();
+            if (exported) {
+                auto png = services::encode_surface_to_png(exported);
+                services::copy_png_to_clipboard(png);
+                return;
+            }
+        }
+        if (png_bytes_.empty()) {
+            if (auto surf = ensure_surface()) {
+                png_bytes_ = services::encode_surface_to_png(surf);
+            }
+        }
+        services::copy_png_to_clipboard(png_bytes_);
+    });
+    action_group_->add_action("save", [this]() { save_to_file_dialog(); });
+    action_group_->add_action("ocr", [this]() {
+        if (manager_ && manager_->callbacks().on_ocr) {
+            if (auto surf = export_annotated_surface()) {
+                manager_->callbacks().on_ocr(std::move(surf));
+            }
+        }
+    });
+    action_group_->add_action("passthrough", [this]() { set_passthrough(!passthrough_); });
+    action_group_->add_action("hide", [this]() { hide(); });
+    action_group_->add_action("destroy", [this]() {
+        if (manager_) {
+            manager_->remove_pin(id_);
+        } else {
+            close();
+        }
+    });
+    insert_action_group("pin", action_group_);
+
+    auto menu = Gio::Menu::create();
+    auto sec_edit = Gio::Menu::create();
+    sec_edit->append("标注编辑 (工具栏)", "pin.annotate");
+    sec_edit->append("识别文字 (OCR)", "pin.ocr");
+    menu->append_section(sec_edit);
+
+    auto sec_io = Gio::Menu::create();
+    sec_io->append("复制图像 (Ctrl+C)", "pin.copy");
+    sec_io->append("另存为…", "pin.save");
+    sec_io->append("点击穿透 (P)", "pin.passthrough");
+    menu->append_section(sec_io);
+
+    auto sec_win = Gio::Menu::create();
+    sec_win->append("隐藏贴图", "pin.hide");
+    sec_win->append("销毁贴图 (Esc)", "pin.destroy");
+    menu->append_section(sec_win);
+
+    context_menu_.set_menu_model(menu);
+    context_menu_.set_parent(area_);
+    context_menu_.set_has_arrow(false);
+}
+
+void PinWindow::set_annotating(bool enabled) {
+    if (enabled == annotating_) {
+        return;
+    }
+    if (enabled) {
+        annotating_ = true;
+        toolbar_->set_visible(true);
+        area_.set_cursor(toolbar_->active_tool().has_value() ? "crosshair" : "default");
+        update_size();
+    } else {
+        bake_annotations_and_close_toolbar();
+    }
+}
+
+void PinWindow::bake_annotations_and_close_toolbar() {
+    commit_text_input();
+    if (cmd_cursor_ > 0) {
+        if (auto exported = export_annotated_surface()) {
+            replace_surface(std::move(exported));
+        }
+    }
+    commands_.clear();
+    cmd_cursor_ = 0;
+    preview_cmd_.reset();
+    drawing_ = false;
+    update_undo_redo_state();
+    annotating_ = false;
+    if (toolbar_) {
+        toolbar_->set_visible(false);
+    }
+    area_.set_cursor("default");
+    update_size();
+    area_.queue_draw();
+}
+
+Cairo::RefPtr<Cairo::ImageSurface> PinWindow::export_annotated_surface() {
+    auto surf = ensure_surface();
+    if (!surf) {
+        return {};
+    }
+    if (cmd_cursor_ == 0) {
+        return surf;
+    }
+    auto out = Cairo::ImageSurface::create(
+        Cairo::Surface::Format::ARGB32, surf->get_width(), surf->get_height());
+    auto cr = Cairo::Context::create(out);
+    cr->set_operator(Cairo::Context::Operator::SOURCE);
+    cr->set_source(surf, 0.0, 0.0);
+    cr->paint();
+    cr->set_operator(Cairo::Context::Operator::OVER);
+    for (std::size_t i = 0; i < cmd_cursor_; ++i) {
+        render_draw_command(cr, surf, commands_[i], 0.0, 0.0, 0.0, 0.0);
+    }
+    return out;
+}
+
+void PinWindow::save_to_file_dialog(Cairo::RefPtr<Cairo::ImageSurface> custom_surface) {
+    auto surf = custom_surface ? std::move(custom_surface) : export_annotated_surface();
+    if (!surf) {
+        return;
+    }
+    auto dialog = Gtk::FileDialog::create();
+    dialog->set_title("另存为 PNG");
+    dialog->set_initial_name("statue_pin_" + std::to_string(id_) + ".png");
+
+    auto filter = Gtk::FileFilter::create();
+    filter->set_name("PNG 图像 (*.png)");
+    filter->add_mime_type("image/png");
+    auto filters = Gio::ListStore<Gtk::FileFilter>::create();
+    filters->append(filter);
+    dialog->set_filters(filters);
+
+    dialog->save(*this, [dialog, surf](const Glib::RefPtr<Gio::AsyncResult>& res) {
+        try {
+            auto file = dialog->save_finish(res);
+            if (file) {
+                const std::string path = file->get_path();
+                if (!path.empty()) {
+                    surf->write_to_png(path);
+                }
+            }
+        } catch (const Glib::Error&) {
+            // 用户取消保存对话框时忽略
+        }
+    });
+}
+
+void PinWindow::replace_surface(Cairo::RefPtr<Cairo::ImageSurface> surface,
+                                std::vector<std::uint8_t> png_bytes) {
+    if (!surface) {
+        return;
+    }
+    surface_ = std::move(surface);
+    png_bytes_ = png_bytes.empty() ? services::encode_surface_to_png(surface_) : std::move(png_bytes);
+    img_width_ = surface_->get_width();
+    img_height_ = surface_->get_height();
+    last_used_ = std::chrono::steady_clock::now();
+    if (manager_) {
+        manager_->enforce_lru(id_);
+    }
+    update_size();
+    area_.queue_draw();
 }
 
 std::size_t PinWindow::decoded_bytes() const noexcept {
@@ -166,7 +594,87 @@ void PinWindow::update_size() {
     const int h = std::max(24, static_cast<int>(std::lround((img_height_ / base_scale_) * zoom_)));
     area_.set_content_width(w);
     area_.set_content_height(h);
-    set_default_size(w, h);
+
+    if (annotating_ && toolbar_ && toolbar_->get_visible()) {
+        int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
+        int ignore1 = 0, ignore2 = 0;
+        toolbar_->measure(Gtk::Orientation::HORIZONTAL, -1, min_w, nat_w, ignore1, ignore2);
+        const int tb_w = std::max(min_w, nat_w);
+        toolbar_->measure(Gtk::Orientation::VERTICAL, tb_w, min_h, nat_h, ignore1, ignore2);
+        const int tb_h = std::max(min_h, nat_h);
+        set_default_size(std::max(w, tb_w), h + 6 + tb_h);
+    } else {
+        set_default_size(w, h);
+    }
+}
+
+void PinWindow::update_undo_redo_state() {
+    if (toolbar_) {
+        toolbar_->set_undo_redo_sensitive(cmd_cursor_ > 0, cmd_cursor_ < commands_.size());
+    }
+}
+
+void PinWindow::start_text_input(double widget_x, double widget_y) {
+    commit_text_input();
+    const double inv_scale = base_scale_ / zoom_;
+    text_anchor_ = {std::clamp(widget_x * inv_scale, 0.0, static_cast<double>(img_width_)),
+                    std::clamp(widget_y * inv_scale, 0.0, static_cast<double>(img_height_))};
+    text_entry_x_ = widget_x;
+    text_entry_y_ = widget_y;
+
+    active_text_entry_ = Gtk::make_managed<Gtk::Entry>();
+    active_text_entry_->set_placeholder_text("输入文字 (Enter)");
+    active_text_entry_->set_width_chars(16);
+    canvas_overlay_.add_overlay(*active_text_entry_);
+
+    active_text_entry_->signal_activate().connect([this]() { commit_text_input(); });
+
+    auto key = Gtk::EventControllerKey::create();
+    key->signal_key_pressed().connect(
+        [this](guint keyval, guint, Gdk::ModifierType) -> bool {
+            if (keyval == GDK_KEY_Escape) {
+                cancel_text_input();
+                return true;
+            }
+            return false;
+        },
+        false);
+    active_text_entry_->add_controller(key);
+    active_text_entry_->grab_focus();
+}
+
+void PinWindow::commit_text_input() {
+    if (!active_text_entry_) {
+        return;
+    }
+    const std::string text = active_text_entry_->get_text();
+    canvas_overlay_.remove_overlay(*active_text_entry_);
+    active_text_entry_ = nullptr;
+
+    if (!text.empty()) {
+        model::DrawCommand cmd;
+        cmd.type = model::ToolType::Text;
+        cmd.color = toolbar_->active_color();
+        cmd.start = text_anchor_;
+        cmd.text = text;
+        cmd.font_size = toolbar_->font_size() * (base_scale_ / zoom_);
+        if (cmd_cursor_ < commands_.size()) {
+            commands_.erase(commands_.begin() + static_cast<std::ptrdiff_t>(cmd_cursor_),
+                            commands_.end());
+        }
+        commands_.push_back(std::move(cmd));
+        cmd_cursor_ = commands_.size();
+        update_undo_redo_state();
+        area_.queue_draw();
+    }
+}
+
+void PinWindow::cancel_text_input() {
+    if (!active_text_entry_) {
+        return;
+    }
+    canvas_overlay_.remove_overlay(*active_text_entry_);
+    active_text_entry_ = nullptr;
 }
 
 void PinWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height) {
@@ -181,6 +689,20 @@ void PinWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int 
     cr->set_source(surf, 0.0, 0.0);
     cr->paint_with_alpha(opacity_);
     cr->restore();
+
+    if (cmd_cursor_ > 0 || preview_cmd_) {
+        cr->save();
+        cr->rectangle(0, 0, width, height);
+        cr->clip();
+        cr->scale(zoom_ / base_scale_, zoom_ / base_scale_);
+        for (std::size_t i = 0; i < cmd_cursor_; ++i) {
+            render_draw_command(cr, surf, commands_[i], 0.0, 0.0, 0.0, 0.0);
+        }
+        if (preview_cmd_) {
+            render_draw_command(cr, surf, *preview_cmd_, 0.0, 0.0, 0.0, 0.0);
+        }
+        cr->restore();
+    }
 
     // 细边框提示置顶贴图边界
     cr->set_source_rgba(0.25, 0.72, 1.0, 0.85 * opacity_);
