@@ -256,12 +256,76 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
 
     setup_toolbar();
     setup_sub_toolbar();
+    toolbar_.set_halign(Gtk::Align::END);
+    sub_toolbar_.set_halign(Gtk::Align::END);
     toolbar_container_.append(toolbar_);
     toolbar_container_.append(sub_toolbar_);
-    toolbar_container_.set_halign(Gtk::Align::START);
-    toolbar_container_.set_valign(Gtk::Align::START);
     toolbar_container_.set_visible(false);
     sub_toolbar_.set_visible(false);
+
+    root_overlay_.signal_get_child_position().connect(
+        [this](Gtk::Widget* widget, Gdk::Rectangle& alloc) -> bool {
+            if (widget == &toolbar_container_) {
+                if (!toolbar_visible_ || selection_.is_empty()) {
+                    alloc.set_x(0);
+                    alloc.set_y(0);
+                    alloc.set_width(1);
+                    alloc.set_height(1);
+                    return true;
+                }
+                int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
+                int ignore1 = 0, ignore2 = 0;
+                toolbar_container_.measure(
+                    Gtk::Orientation::HORIZONTAL, -1, min_w, nat_w, ignore1, ignore2);
+                const int bar_w = std::max(min_w, nat_w);
+                toolbar_container_.measure(
+                    Gtk::Orientation::VERTICAL, bar_w, min_h, nat_h, ignore1, ignore2);
+                const int bar_h = std::max(min_h, nat_h);
+
+                const int screen_w = area_.get_width();
+                const int screen_h = area_.get_height();
+                if (screen_w <= 0 || screen_h <= 0) {
+                    return false;
+                }
+
+                int x = selection_.x + selection_.width - bar_w;
+                x = std::clamp(x, 8, std::max(8, screen_w - bar_w - 8));
+
+                int y = selection_.y + selection_.height + 8;
+                if (y + bar_h > screen_h - 8) {
+                    const int above_y = selection_.y - bar_h - 8;
+                    if (above_y >= 8) {
+                        y = above_y;
+                    } else {
+                        y = std::clamp(selection_.y + selection_.height - bar_h - 8,
+                                       8, std::max(8, screen_h - bar_h - 8));
+                    }
+                }
+
+                alloc.set_x(x);
+                alloc.set_y(y);
+                alloc.set_width(bar_w);
+                alloc.set_height(bar_h);
+                return true;
+            }
+            if (active_text_entry_ && widget == active_text_entry_) {
+                int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
+                int ignore1 = 0, ignore2 = 0;
+                active_text_entry_->measure(
+                    Gtk::Orientation::HORIZONTAL, -1, min_w, nat_w, ignore1, ignore2);
+                const int ew = std::max(min_w, nat_w);
+                active_text_entry_->measure(
+                    Gtk::Orientation::VERTICAL, ew, min_h, nat_h, ignore1, ignore2);
+                const int eh = std::max(min_h, nat_h);
+                alloc.set_x(static_cast<int>(std::lround(text_entry_x_)));
+                alloc.set_y(static_cast<int>(std::lround(text_entry_y_)));
+                alloc.set_width(ew);
+                alloc.set_height(eh);
+                return true;
+            }
+            return false;
+        },
+        false);
 
     root_overlay_.add_overlay(toolbar_container_);
     set_child(root_overlay_);
@@ -790,28 +854,7 @@ void SelectionWindow::update_toolbar_position() {
     if (!toolbar_visible_ || selection_.is_empty()) {
         return;
     }
-
-    int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
-    toolbar_container_.measure(Gtk::Orientation::HORIZONTAL, -1, min_w, nat_w, min_h, nat_h);
-    const int bar_w = std::max(min_w, nat_w);
-    const int bar_h = std::max(36, nat_h);
-    const int screen_w = area_.get_width();
-    const int screen_h = area_.get_height();
-
-    // 默认放在选区右下方外侧；下方不够则放上方；仍不够则贴底内侧
-    int x = selection_.x + selection_.width - bar_w;
-    x = std::clamp(x, 8, std::max(8, screen_w - bar_w - 8));
-
-    int y = selection_.y + selection_.height + 8;
-    if (y + bar_h > screen_h - 8) {
-        y = selection_.y - bar_h - 8;
-    }
-    if (y < 8) {
-        y = std::max(8, screen_h - bar_h - 12);
-    }
-
-    toolbar_container_.set_margin_start(x);
-    toolbar_container_.set_margin_top(y);
+    root_overlay_.queue_allocate();
 }
 
 void SelectionWindow::update_undo_redo_state() {
@@ -884,10 +927,8 @@ void SelectionWindow::start_text_input(double logical_x, double logical_y) {
     active_text_entry_ = Gtk::make_managed<Gtk::Entry>();
     active_text_entry_->set_placeholder_text("输入文字 (Enter)");
     active_text_entry_->set_width_chars(16);
-    active_text_entry_->set_halign(Gtk::Align::START);
-    active_text_entry_->set_valign(Gtk::Align::START);
-    active_text_entry_->set_margin_start(static_cast<int>(std::lround(logical_x)));
-    active_text_entry_->set_margin_top(static_cast<int>(std::lround(logical_y)));
+    text_entry_x_ = logical_x;
+    text_entry_y_ = logical_y;
     root_overlay_.add_overlay(*active_text_entry_);
 
     active_text_entry_->signal_activate().connect([this]() {

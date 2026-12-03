@@ -103,6 +103,8 @@ private:
 
     // 内联文字输入框（支持中文 IME）
     Gtk::Entry* active_text_entry_ = nullptr;
+    double text_entry_x_ = 0.0;
+    double text_entry_y_ = 0.0;
     model::Point2D text_anchor_rel_{};  // 相对于选区左上角的物理坐标
 
     // 选区与拖拽状态（逻辑坐标）
