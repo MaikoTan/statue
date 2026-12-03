@@ -18,6 +18,7 @@ add_library(statue_core STATIC
     src/model/document.cpp
     src/overlay/editor.cpp
     src/overlay/layer_surface.cpp
+    src/overlay/pin.cpp
     src/overlay/selection.cpp
     src/services/clipboard.cpp
 )

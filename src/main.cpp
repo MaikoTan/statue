@@ -1,6 +1,7 @@
 #include "capture/kwin_screenshot2.hpp"
 #include "overlay/editor.hpp"
 #include "overlay/layer_surface.hpp"
+#include "overlay/pin.hpp"
 #include "overlay/selection.hpp"
 #include "services/clipboard.hpp"
 
@@ -65,8 +66,9 @@ void print_help() {
               << "Usage:\n"
               << "  statue --help                      Show this help message\n"
               << "  statue --version                   Show version\n"
-              << "  statue capture [-o FILE] [--quick] Capture screen, select, edit, copy or save PNG\n"
+              << "  statue capture [-o FILE] [--quick] Capture screen, select, edit, copy/save/pin\n"
               << "  statue capture-full [-o FILE]      Capture full workspace without UI\n"
+              << "  statue pin-clipboard               Pin image from clipboard on top\n"
               << "  statue overlay-test                Launch layer-shell overlay test window\n";
 }
 
@@ -117,6 +119,8 @@ int run_capture(std::optional<std::string> output_path, bool quick_mode, char* a
 
     int exit_code = 0;
     auto app = Gtk::Application::create("org.statue.App");
+    statue::overlay::PinManager pin_manager;
+
     app->signal_activate().connect([&]() {
         auto save_or_copy = [&](const Cairo::RefPtr<Cairo::ImageSurface>& result) {
             if (output_path.has_value()) {
@@ -138,7 +142,7 @@ int run_capture(std::optional<std::string> output_path, bool quick_mode, char* a
         auto* win = Gtk::make_managed<statue::overlay::SelectionWindow>(
             surface,
             scale,
-            [&, save_or_copy](Cairo::RefPtr<Cairo::ImageSurface> cropped, statue::util::RectI) {
+            [&, save_or_copy](Cairo::RefPtr<Cairo::ImageSurface> cropped, statue::util::RectI rect) {
                 if (quick_mode) {
                     save_or_copy(cropped);
                     return;
@@ -156,6 +160,15 @@ int run_capture(std::optional<std::string> output_path, bool quick_mode, char* a
                         output_path.value_or("/tmp/statue_capture.png");
                     exported->write_to_png(target);
                     std::cout << "Saved to " << target << "\n";
+                };
+                cb.on_pin = [&, rect](Cairo::RefPtr<Cairo::ImageSurface> exported) {
+                    auto png = statue::services::encode_surface_to_png(exported);
+                    const int px = static_cast<int>(rect.x / scale);
+                    const int py = static_cast<int>(rect.y / scale);
+                    if (auto* pin = pin_manager.create_pin(
+                            std::move(exported), std::move(png), scale, px, py)) {
+                        app->add_window(*pin);
+                    }
                 };
                 auto* editor = Gtk::make_managed<statue::overlay::EditorWindow>(
                     std::move(cropped), scale, std::move(cb));
@@ -216,6 +229,29 @@ int main(int argc, char* argv[]) {
                 }
             }
             return run_capture_full(std::move(output_path));
+        }
+        if (arg1 == "pin-clipboard") {
+            auto png = statue::services::read_png_from_clipboard();
+            if (!png.has_value()) {
+                std::cerr << "No PNG image found in clipboard\n";
+                return 1;
+            }
+            auto surf = statue::services::decode_png_to_surface(*png);
+            if (!surf) {
+                std::cerr << "Failed to decode clipboard PNG\n";
+                return 1;
+            }
+            auto app = Gtk::Application::create("org.statue.App");
+            statue::overlay::PinManager pin_manager;
+            app->signal_activate().connect([&]() {
+                if (auto* pin = pin_manager.create_pin(
+                        std::move(surf), std::move(*png), 1.0, 120, 120)) {
+                    app->add_window(*pin);
+                }
+            });
+            int dummy_argc = 1;
+            char* dummy_argv[] = {argv[0], nullptr};
+            return app->run(dummy_argc, dummy_argv);
         }
         if (arg1 == "overlay-test") {
             auto app = Gtk::Application::create("org.statue.App");
