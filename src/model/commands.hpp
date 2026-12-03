@@ -1,0 +1,44 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+namespace statue::model {
+
+enum class ToolType {
+    Rect,
+    Ellipse,
+    Line,
+    Arrow,
+    Freehand,
+    Text,
+    Highlight,
+    Mosaic,
+};
+
+struct ColorRGBA {
+    double r = 1.0;
+    double g = 0.22;
+    double b = 0.22;
+    double a = 1.0;
+};
+
+struct Point2D {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+// 矢量注释命令（所有绘制均记录为不可变原图之上的命令，支持无损撤销/重做）
+struct DrawCommand {
+    ToolType type = ToolType::Rect;
+    ColorRGBA color{};
+    double line_width = 3.0;
+    Point2D start{};
+    Point2D end{};
+    std::vector<Point2D> points;
+    std::string text;
+    double font_size = 18.0;
+    int mosaic_block_size = 12;
+};
+
+}  // namespace statue::model

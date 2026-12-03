@@ -1,4 +1,5 @@
 #include "capture/kwin_screenshot2.hpp"
+#include "overlay/editor.hpp"
 #include "overlay/layer_surface.hpp"
 #include "overlay/selection.hpp"
 #include "services/clipboard.hpp"
@@ -62,11 +63,11 @@ private:
 void print_help() {
     std::cout << "statue 0.1.0 - Wayland/KWin Snipaste-like screenshot & pin tool\n"
               << "Usage:\n"
-              << "  statue --help                    Show this help message\n"
-              << "  statue --version                 Show version\n"
-              << "  statue capture [-o FILE]         Capture screen, select region, copy or save PNG\n"
-              << "  statue capture-full [-o FILE]    Capture full workspace without UI\n"
-              << "  statue overlay-test              Launch layer-shell overlay test window\n";
+              << "  statue --help                      Show this help message\n"
+              << "  statue --version                   Show version\n"
+              << "  statue capture [-o FILE] [--quick] Capture screen, select, edit, copy or save PNG\n"
+              << "  statue capture-full [-o FILE]      Capture full workspace without UI\n"
+              << "  statue overlay-test                Launch layer-shell overlay test window\n";
 }
 
 int run_capture_full(std::optional<std::string> output_path) {
@@ -97,7 +98,7 @@ int run_capture_full(std::optional<std::string> output_path) {
     return 0;
 }
 
-int run_capture(std::optional<std::string> output_path, int, char* argv[]) {
+int run_capture(std::optional<std::string> output_path, bool quick_mode, char* argv[]) {
     Gio::init();
     statue::capture::KWinScreenShot2Backend backend;
     statue::capture::CapturedImage shot;
@@ -117,24 +118,49 @@ int run_capture(std::optional<std::string> output_path, int, char* argv[]) {
     int exit_code = 0;
     auto app = Gtk::Application::create("org.statue.App");
     app->signal_activate().connect([&]() {
+        auto save_or_copy = [&](const Cairo::RefPtr<Cairo::ImageSurface>& result) {
+            if (output_path.has_value()) {
+                result->write_to_png(*output_path);
+                std::cout << "Saved " << result->get_width() << "x" << result->get_height()
+                          << " to " << *output_path << "\n";
+            } else {
+                auto png = statue::services::encode_surface_to_png(result);
+                if (statue::services::copy_png_to_clipboard(png)) {
+                    std::cout << "Copied " << result->get_width() << "x" << result->get_height()
+                              << " (" << png.size() << " bytes) to clipboard\n";
+                } else {
+                    std::cerr << "Failed to copy PNG to clipboard (is wl-copy available?)\n";
+                    exit_code = 1;
+                }
+            }
+        };
+
         auto* win = Gtk::make_managed<statue::overlay::SelectionWindow>(
             surface,
             scale,
-            [&](Cairo::RefPtr<Cairo::ImageSurface> cropped, statue::util::RectI rect) {
-                if (output_path.has_value()) {
-                    cropped->write_to_png(*output_path);
-                    std::cout << "Saved " << rect.width << "x" << rect.height
-                              << " to " << *output_path << "\n";
-                } else {
-                    auto png = statue::services::encode_surface_to_png(cropped);
-                    if (statue::services::copy_png_to_clipboard(png)) {
-                        std::cout << "Copied " << rect.width << "x" << rect.height
-                                  << " (" << png.size() << " bytes) to clipboard\n";
-                    } else {
-                        std::cerr << "Failed to copy PNG to clipboard (is wl-copy available?)\n";
+            [&, save_or_copy](Cairo::RefPtr<Cairo::ImageSurface> cropped, statue::util::RectI) {
+                if (quick_mode) {
+                    save_or_copy(cropped);
+                    return;
+                }
+                statue::overlay::EditorWindow::Callbacks cb;
+                cb.on_copy = [&](Cairo::RefPtr<Cairo::ImageSurface> exported) {
+                    auto png = statue::services::encode_surface_to_png(exported);
+                    if (!statue::services::copy_png_to_clipboard(png)) {
+                        std::cerr << "Failed to copy PNG to clipboard\n";
                         exit_code = 1;
                     }
-                }
+                };
+                cb.on_save = [&](Cairo::RefPtr<Cairo::ImageSurface> exported) {
+                    const std::string target =
+                        output_path.value_or("/tmp/statue_capture.png");
+                    exported->write_to_png(target);
+                    std::cout << "Saved to " << target << "\n";
+                };
+                auto* editor = Gtk::make_managed<statue::overlay::EditorWindow>(
+                    std::move(cropped), scale, std::move(cb));
+                app->add_window(*editor);
+                editor->present();
             },
             []() {
                 // 用户取消选区
@@ -143,7 +169,6 @@ int run_capture(std::optional<std::string> output_path, int, char* argv[]) {
         win->present();
     });
 
-    // 传入精简参数避免 Gtk::Application 拒绝自定义 CLI flags
     int dummy_argc = 1;
     char* dummy_argv[] = {argv[0], nullptr};
     const int app_rc = app->run(dummy_argc, dummy_argv);
@@ -165,16 +190,19 @@ int main(int argc, char* argv[]) {
         }
         if (arg1 == "capture") {
             std::optional<std::string> output_path;
+            bool quick_mode = false;
             for (int i = 2; i < argc; ++i) {
                 const std::string_view opt = argv[i];
                 if ((opt == "-o" || opt == "--output") && i + 1 < argc) {
                     output_path = argv[++i];
+                } else if (opt == "--quick") {
+                    quick_mode = true;
                 } else {
                     std::cerr << "Unknown capture option: " << opt << "\n";
                     return 2;
                 }
             }
-            return run_capture(std::move(output_path), argc, argv);
+            return run_capture(std::move(output_path), quick_mode, argv);
         }
         if (arg1 == "capture-full") {
             std::optional<std::string> output_path;

@@ -15,6 +15,8 @@ find_package(nlohmann_json REQUIRED)
 # 核心基础库（供主程序与单元测试共享）
 add_library(statue_core STATIC
     src/capture/kwin_screenshot2.cpp
+    src/model/document.cpp
+    src/overlay/editor.cpp
     src/overlay/layer_surface.cpp
     src/overlay/selection.cpp
     src/services/clipboard.cpp
@@ -44,6 +46,7 @@ enable_testing()
 find_package(Catch2 3 QUIET)
 if(Catch2_FOUND)
     add_executable(statue_tests
+        tests/test_commands.cpp
         tests/test_coords.cpp
         tests/test_pixel_format.cpp
     )
