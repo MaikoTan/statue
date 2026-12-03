@@ -2,6 +2,7 @@
 
 #include "model/commands.hpp"
 #include "overlay/annotation_toolbar.hpp"
+#include "overlay/element_gizmo.hpp"
 
 #include <cairomm/surface.h>
 #include <giomm/menu.h>
@@ -100,6 +101,7 @@ private:
     std::vector<model::DrawCommand> commands_;
     std::size_t cmd_cursor_ = 0;
     std::optional<model::DrawCommand> preview_cmd_;
+    ElementGizmo gizmo_;
 
     Gtk::PopoverMenu context_menu_;
     Glib::RefPtr<Gio::SimpleActionGroup> action_group_;

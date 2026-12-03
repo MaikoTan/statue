@@ -91,18 +91,40 @@ PinWindow::PinWindow(std::uint64_t id,
     AnnotationToolbar::Callbacks tcb;
     tcb.on_tool_changed = [this]() {
         commit_text_input();
+        if (gizmo_.has_selection()) {
+            gizmo_.clear_selection();
+            area_.queue_draw();
+        }
         area_.set_cursor(
             (annotating_ && toolbar_->active_tool().has_value()) ? "crosshair" : "default");
         update_size();
     };
+    tcb.on_element_mode_changed = [this]() {
+        commit_text_input();
+        preview_cmd_.reset();
+        if (!toolbar_->element_mode() && gizmo_.has_selection()) {
+            gizmo_.clear_selection();
+        }
+        area_.set_cursor(toolbar_->element_mode() ? "default" : "default");
+        area_.queue_draw();
+    };
     tcb.on_undo = [this]() {
+        if (gizmo_.undo_edit(commands_)) {
+            area_.queue_draw();
+            return;
+        }
         if (cmd_cursor_ > 0) {
             --cmd_cursor_;
+            gizmo_.drop_history_from(cmd_cursor_);
             update_undo_redo_state();
             area_.queue_draw();
         }
     };
     tcb.on_redo = [this]() {
+        if (gizmo_.redo_edit(commands_)) {
+            area_.queue_draw();
+            return;
+        }
         if (cmd_cursor_ < commands_.size()) {
             ++cmd_cursor_;
             update_undo_redo_state();
@@ -163,6 +185,21 @@ PinWindow::PinWindow(std::uint64_t id,
         mouse_x_ = x;
         mouse_y_ = y;
         has_mouse_ = true;
+        // 元素编辑模式下按悬停位置切换指针形状
+        if (annotating_ && toolbar_->element_mode() && !gizmo_.dragging()) {
+            const double inv_scale = base_scale_ / zoom_;
+            const model::Point2D p{x * inv_scale, y * inv_scale};
+            const char* name = "default";
+            if (gizmo_.has_selection()) {
+                const auto idx = gizmo_.selected_index();
+                if (idx && *idx < commands_.size()) {
+                    name = gizmo_.cursor_at(commands_[*idx], p);
+                }
+            } else if (gizmo_.hit_test(commands_, cmd_cursor_, p)) {
+                name = "pointer";
+            }
+            area_.set_cursor(name);
+        }
     });
     area_.add_controller(motion);
 
@@ -172,6 +209,15 @@ PinWindow::PinWindow(std::uint64_t id,
     drag->signal_drag_begin().connect([this](double x, double y) {
         if (eyedropper_active_) {
             drawing_ = false;
+            return;
+        }
+        if (annotating_ && toolbar_->element_mode()) {
+            // 元素编辑模式：命中手柄/元素本体进行移动、缩放、旋转
+            const double inv_scale = base_scale_ / zoom_;
+            drawing_ = gizmo_.begin(
+                commands_, cmd_cursor_,
+                model::Point2D{x * inv_scale, y * inv_scale});
+            area_.queue_draw();
             return;
         }
         if (annotating_ && toolbar_->active_tool().has_value()) {
@@ -213,6 +259,15 @@ PinWindow::PinWindow(std::uint64_t id,
         pos_y_d_ = static_cast<double>(pos_y_);
     });
     drag->signal_drag_update().connect([this, drag_raw = drag.get()](double dx, double dy) {
+        if (annotating_ && toolbar_->element_mode() && gizmo_.dragging()) {
+            double sx = 0.0, sy = 0.0;
+            drag_raw->get_start_point(sx, sy);
+            const double inv_scale = base_scale_ / zoom_;
+            gizmo_.update(model::Point2D{(sx + dx) * inv_scale, (sy + dy) * inv_scale},
+                          commands_);
+            area_.queue_draw();
+            return;
+        }
         if (drawing_ && preview_cmd_) {
             double sx = 0.0, sy = 0.0;
             drag_raw->get_start_point(sx, sy);
@@ -241,6 +296,11 @@ PinWindow::PinWindow(std::uint64_t id,
         }
     });
     drag->signal_drag_end().connect([this](double, double) {
+        if (annotating_ && toolbar_->element_mode() && gizmo_.dragging()) {
+            gizmo_.end(commands_);
+            area_.queue_draw();
+            return;
+        }
         if (drawing_ && preview_cmd_) {
             if (cmd_cursor_ < commands_.size()) {
                 commands_.erase(commands_.begin() + static_cast<std::ptrdiff_t>(cmd_cursor_),
@@ -324,6 +384,11 @@ PinWindow::PinWindow(std::uint64_t id,
             return;
         }
         if (btn == GDK_BUTTON_PRIMARY && annotating_ &&
+            toolbar_->element_mode()) {
+            // 元素编辑模式下左键点击仅用于选择（拖拽由 gesture drag 处理）
+            return;
+        }
+        if (btn == GDK_BUTTON_PRIMARY && annotating_ &&
             toolbar_->active_tool() == model::ToolType::Text) {
             start_text_input(x, y);
         } else if (btn == GDK_BUTTON_MIDDLE) {
@@ -355,6 +420,11 @@ PinWindow::PinWindow(std::uint64_t id,
                 (state & Gdk::ModifierType::SHIFT_MASK) == Gdk::ModifierType::SHIFT_MASK;
 
             if (keyval == GDK_KEY_Escape) {
+                if (annotating_ && toolbar_->element_mode() && gizmo_.has_selection()) {
+                    gizmo_.clear_selection();
+                    area_.queue_draw();
+                    return true;
+                }
                 if (annotating_) {
                     bake_annotations_and_close_toolbar();
                     return true;
@@ -366,7 +436,24 @@ PinWindow::PinWindow(std::uint64_t id,
                 }
                 return true;
             }
+            if (annotating_ && toolbar_->element_mode() &&
+                (keyval == GDK_KEY_Delete || keyval == GDK_KEY_BackSpace) &&
+                gizmo_.has_selection()) {
+                const auto idx = gizmo_.selected_index();
+                if (idx && *idx < cmd_cursor_ && *idx < commands_.size()) {
+                    commands_.erase(commands_.begin() + static_cast<std::ptrdiff_t>(*idx));
+                    --cmd_cursor_;
+                    gizmo_.clear_selection();
+                    update_undo_redo_state();
+                    area_.queue_draw();
+                }
+                return true;
+            }
             if (annotating_ && ctrl && (keyval == GDK_KEY_z || keyval == GDK_KEY_Z)) {
+                if (gizmo_.undo_edit(commands_)) {
+                    area_.queue_draw();
+                    return true;
+                }
                 if (shift) {
                     if (cmd_cursor_ < commands_.size()) {
                         ++cmd_cursor_;
@@ -381,6 +468,10 @@ PinWindow::PinWindow(std::uint64_t id,
                 return true;
             }
             if (annotating_ && ctrl && (keyval == GDK_KEY_y || keyval == GDK_KEY_Y)) {
+                if (gizmo_.redo_edit(commands_)) {
+                    area_.queue_draw();
+                    return true;
+                }
                 if (cmd_cursor_ < commands_.size()) {
                     ++cmd_cursor_;
                     update_undo_redo_state();
@@ -529,6 +620,7 @@ void PinWindow::bake_annotations_and_close_toolbar() {
     }
     commands_.clear();
     cmd_cursor_ = 0;
+    gizmo_.clear_selection();
     preview_cmd_.reset();
     drawing_ = false;
     update_undo_redo_state();
@@ -758,6 +850,14 @@ void PinWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int 
         }
         if (preview_cmd_) {
             render_draw_command(cr, surf, *preview_cmd_, 0.0, 0.0, 0.0, 0.0);
+        }
+        // 元素编辑模式：绘制选中框与控制点
+        if (annotating_ && toolbar_->element_mode() && gizmo_.has_selection()) {
+            const auto idx = gizmo_.selected_index();
+            if (idx && *idx < cmd_cursor_ && *idx < commands_.size()) {
+                gizmo_.set_view_scale(base_scale_ / zoom_);
+                gizmo_.draw(cr, commands_[*idx]);
+            }
         }
         cr->restore();
     }

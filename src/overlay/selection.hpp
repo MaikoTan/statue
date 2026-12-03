@@ -2,6 +2,7 @@
 
 #include "model/commands.hpp"
 #include "overlay/annotation_toolbar.hpp"
+#include "overlay/element_gizmo.hpp"
 #include "services/snap.hpp"
 #include "util/coords.hpp"
 
@@ -41,6 +42,7 @@ private:
         MovingSelection,
         Resizing,
         Drawing,
+        EditingElement,
     };
 
     // 8 个控制点索引：0=NW, 1=N, 2=NE, 3=W, 4=E, 5=SW, 6=S, 7=SE
@@ -94,6 +96,7 @@ private:
     std::vector<model::DrawCommand> commands_;
     std::size_t cmd_cursor_ = 0;
     std::optional<model::DrawCommand> preview_cmd_;
+    ElementGizmo gizmo_;
 
     // 吸附状态
     services::SnapService snap_;

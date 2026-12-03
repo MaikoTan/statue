@@ -40,16 +40,37 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
     AnnotationToolbar::Callbacks tcb;
     tcb.on_tool_changed = [this]() {
         commit_text_input();
+        if (gizmo_.has_selection()) {
+            gizmo_.clear_selection();
+            area_.queue_draw();
+        }
         update_toolbar_position();
     };
+    tcb.on_element_mode_changed = [this]() {
+        commit_text_input();
+        preview_cmd_.reset();
+        if (!toolbar_->element_mode() && gizmo_.has_selection()) {
+            gizmo_.clear_selection();
+        }
+        area_.queue_draw();
+    };
     tcb.on_undo = [this]() {
+        if (gizmo_.undo_edit(commands_)) {
+            area_.queue_draw();
+            return;
+        }
         if (cmd_cursor_ > 0) {
             --cmd_cursor_;
+            gizmo_.drop_history_from(cmd_cursor_);
             update_undo_redo_state();
             area_.queue_draw();
         }
     };
     tcb.on_redo = [this]() {
+        if (gizmo_.redo_edit(commands_)) {
+            area_.queue_draw();
+            return;
+        }
         if (cmd_cursor_ < commands_.size()) {
             ++cmd_cursor_;
             update_undo_redo_state();
@@ -160,6 +181,16 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
         }
 
         const auto active_tool = toolbar_->active_tool();
+        if (toolbar_->element_mode() && !selection_.is_empty()) {
+            // 元素编辑模式：命中控制点/元素本体进行移动、缩放、旋转
+            const model::Point2D cmd_pos{(x - selection_.x) * scale_,
+                                         (y - selection_.y) * scale_};
+            drag_mode_ = gizmo_.begin(commands_, cmd_cursor_, cmd_pos)
+                             ? DragMode::EditingElement
+                             : DragMode::None;
+            area_.queue_draw();
+            return;
+        }
         if (active_tool == model::ToolType::Text && !selection_.is_empty() &&
             point_in_selection(x, y)) {
             drag_mode_ = DragMode::None;
@@ -275,6 +306,12 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             }
             selection_ = util::RectI::from_points(left, top, right, bottom).clamped(max_w, max_h);
             update_toolbar_position();
+        } else if (drag_mode_ == DragMode::EditingElement && gizmo_.dragging()) {
+            const double cur_x = drag_start_x_ + offset_x;
+            const double cur_y = drag_start_y_ + offset_y;
+            gizmo_.update(model::Point2D{(cur_x - selection_.x) * scale_,
+                                         (cur_y - selection_.y) * scale_},
+                          commands_);
         } else if (drag_mode_ == DragMode::Drawing && preview_cmd_) {
             const double cur_x =
                 std::clamp(drag_start_x_ + offset_x,
@@ -321,6 +358,8 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                 toolbar_->set_visible(true);
                 update_toolbar_position();
             }
+        } else if (finished == DragMode::EditingElement) {
+            gizmo_.end(commands_);
         } else if (finished == DragMode::Drawing && preview_cmd_) {
             if (cmd_cursor_ < commands_.size()) {
                 commands_.erase(commands_.begin() + static_cast<std::ptrdiff_t>(cmd_cursor_),
@@ -404,7 +443,24 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                 return false;
             }
             if (keyval == GDK_KEY_Escape) {
+                if (toolbar_->element_mode() && gizmo_.has_selection()) {
+                    gizmo_.clear_selection();
+                    area_.queue_draw();
+                    return true;
+                }
                 cancel_selection();
+                return true;
+            }
+            if (toolbar_->element_mode() && gizmo_.has_selection() &&
+                (keyval == GDK_KEY_Delete || keyval == GDK_KEY_BackSpace)) {
+                const auto idx = gizmo_.selected_index();
+                if (idx && *idx < cmd_cursor_ && *idx < commands_.size()) {
+                    commands_.erase(commands_.begin() + static_cast<std::ptrdiff_t>(*idx));
+                    --cmd_cursor_;
+                    gizmo_.clear_selection();
+                    update_undo_redo_state();
+                    area_.queue_draw();
+                }
                 return true;
             }
             const bool ctrl =
@@ -413,6 +469,10 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                 (state & Gdk::ModifierType::SHIFT_MASK) == Gdk::ModifierType::SHIFT_MASK;
 
             if (ctrl && (keyval == GDK_KEY_z || keyval == GDK_KEY_Z)) {
+                if (gizmo_.undo_edit(commands_)) {
+                    area_.queue_draw();
+                    return true;
+                }
                 if (shift) {
                     if (cmd_cursor_ < commands_.size()) {
                         ++cmd_cursor_;
@@ -420,6 +480,7 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                 } else {
                     if (cmd_cursor_ > 0) {
                         --cmd_cursor_;
+                        gizmo_.drop_history_from(cmd_cursor_);
                     }
                 }
                 update_undo_redo_state();
@@ -427,6 +488,10 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                 return true;
             }
             if (ctrl && (keyval == GDK_KEY_y || keyval == GDK_KEY_Y)) {
+                if (gizmo_.redo_edit(commands_)) {
+                    area_.queue_draw();
+                    return true;
+                }
                 if (cmd_cursor_ < commands_.size()) {
                     ++cmd_cursor_;
                     update_undo_redo_state();
@@ -503,6 +568,24 @@ bool SelectionWindow::point_in_selection(double x, double y) const noexcept {
 void SelectionWindow::update_cursor_shape(double x, double y) {
     if (selection_.is_empty()) {
         area_.set_cursor("crosshair");
+        return;
+    }
+    if (toolbar_->element_mode() && !gizmo_.dragging()) {
+        if (gizmo_.has_selection()) {
+            const auto idx = gizmo_.selected_index();
+            if (idx && *idx < commands_.size()) {
+                const model::Point2D p{(x - selection_.x) * scale_,
+                                       (y - selection_.y) * scale_};
+                area_.set_cursor(gizmo_.cursor_at(commands_[*idx], p));
+                return;
+            }
+        }
+        const model::Point2D p{(x - selection_.x) * scale_, (y - selection_.y) * scale_};
+        if (gizmo_.hit_test(commands_, cmd_cursor_, p)) {
+            area_.set_cursor("pointer");
+            return;
+        }
+        area_.set_cursor("default");
         return;
     }
     if (toolbar_->active_tool().has_value() && point_in_selection(x, y)) {
@@ -658,6 +741,14 @@ void SelectionWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width
         }
         if (preview_cmd_) {
             render_draw_command(cr, snapshot_, *preview_cmd_, ox, oy, ox, oy);
+        }
+        // 元素编辑模式：绘制选中框与控制点（cr 已缩放 1/scale_，命令坐标 = 物理像素）
+        if (toolbar_->element_mode() && gizmo_.has_selection()) {
+            const auto idx = gizmo_.selected_index();
+            if (idx && *idx < cmd_cursor_ && *idx < commands_.size()) {
+                gizmo_.set_view_scale(scale_);
+                gizmo_.draw(cr, commands_[*idx]);
+            }
         }
         cr->restore();
 
