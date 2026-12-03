@@ -152,6 +152,7 @@ void print_help() {
               << "  statue capture-full [-o FILE]      Capture full workspace without UI\n"
               << "  statue pin-clipboard               Pin image from clipboard on top\n"
               << "  statue toggle-pins                 Toggle visibility of all pinned windows (daemon)\n"
+              << "  statue toggle-passthrough          Toggle click-through of pinned windows (daemon)\n"
               << "  statue close-pins                  Close all pinned windows (daemon)\n"
               << "  statue history                     List session/cached screenshot history\n"
               << "  statue pin-history <ID>            Pin an image from history\n"
@@ -351,6 +352,7 @@ int run_daemon(char* argv[]) {
             }
         };
         handlers.on_toggle_pins = [&]() { pin_manager.toggle_visibility(); };
+        handlers.on_toggle_passthrough = [&]() { pin_manager.toggle_passthrough(); };
         handlers.on_close_all_pins = [&]() { pin_manager.close_all(); };
 
         dbus_svc = std::make_unique<statue::app::DaemonDbusService>(std::move(handlers));
@@ -491,6 +493,14 @@ int main(int argc, char* argv[]) {
         if (arg1 == "toggle-pins") {
             Gio::init();
             if (!statue::app::try_invoke_daemon("TogglePins")) {
+                std::cerr << "statue daemon is not running\n";
+                return 1;
+            }
+            return 0;
+        }
+        if (arg1 == "toggle-passthrough") {
+            Gio::init();
+            if (!statue::app::try_invoke_daemon("TogglePassthrough")) {
                 std::cerr << "statue daemon is not running\n";
                 return 1;
             }

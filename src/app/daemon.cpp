@@ -18,6 +18,7 @@ constexpr const char* kIntrospectionXml = R"xml(
     <method name="OcrCapture"/>
     <method name="PinClipboard"/>
     <method name="TogglePins"/>
+    <method name="TogglePassthrough"/>
     <method name="CloseAllPins"/>
   </interface>
 </node>
@@ -51,6 +52,8 @@ DaemonDbusService::DaemonDbusService(DaemonHandlers handlers)
                         Glib::signal_idle().connect_once(handlers_.on_pin_clipboard);
                     } else if (method_name == "TogglePins" && handlers_.on_toggle_pins) {
                         Glib::signal_idle().connect_once(handlers_.on_toggle_pins);
+                    } else if (method_name == "TogglePassthrough" && handlers_.on_toggle_passthrough) {
+                        Glib::signal_idle().connect_once(handlers_.on_toggle_passthrough);
                     } else if (method_name == "CloseAllPins" && handlers_.on_close_all_pins) {
                         Glib::signal_idle().connect_once(handlers_.on_close_all_pins);
                     }

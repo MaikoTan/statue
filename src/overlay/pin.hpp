@@ -125,6 +125,7 @@ public:
 
     void remove_pin(std::uint64_t id);
     void toggle_visibility();
+    void toggle_passthrough();
     void close_all();
     void enforce_lru(std::uint64_t keep_id = 0);
 

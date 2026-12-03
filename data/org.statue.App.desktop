@@ -9,7 +9,7 @@ Terminal=false
 Categories=Utility;Graphics;
 StartupNotify=false
 X-KDE-GlobalAccel-CommandShortcut=true
-Actions=Capture;OcrCapture;PinClipboard;TogglePins;
+Actions=Capture;OcrCapture;PinClipboard;TogglePins;TogglePassthrough;
 
 [Desktop Action Capture]
 Name=Take Screenshot
@@ -30,3 +30,8 @@ X-KDE-Shortcuts=Meta+Shift+P
 Name=Toggle Pinned Windows
 Exec=statue toggle-pins
 X-KDE-Shortcuts=Meta+Shift+H
+
+[Desktop Action TogglePassthrough]
+Name=Toggle Pin Click-through
+Exec=statue toggle-passthrough
+X-KDE-Shortcuts=Meta+Shift+T

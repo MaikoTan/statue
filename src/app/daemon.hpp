@@ -14,6 +14,7 @@ struct DaemonHandlers {
     std::function<void()> on_ocr_capture;
     std::function<void()> on_pin_clipboard;
     std::function<void()> on_toggle_pins;
+    std::function<void()> on_toggle_passthrough;
     std::function<void()> on_close_all_pins;
 };
 

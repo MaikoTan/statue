@@ -617,6 +617,7 @@ void PinWindow::set_passthrough(bool enabled) {
     passthrough_ = enabled;
     set_overlay_passthrough(*this, enabled);
     set_overlay_keyboard_mode(*this, enabled ? KeyboardMode::None : KeyboardMode::OnDemand);
+    area_.queue_draw();
 }
 
 Cairo::RefPtr<Cairo::ImageSurface> PinWindow::ensure_surface() {
@@ -753,11 +754,21 @@ void PinWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int 
         cr->restore();
     }
 
-    // 细边框提示置顶贴图边界
-    cr->set_source_rgba(0.25, 0.72, 1.0, 0.85 * opacity_);
-    cr->set_line_width(1.5);
-    cr->rectangle(0.75, 0.75, width - 1.5, height - 1.5);
-    cr->stroke();
+    // 细边框提示置顶贴图边界（穿透模式下改为虚线琥珀色提示）
+    if (passthrough_) {
+        cr->save();
+        cr->set_source_rgba(1.0, 0.72, 0.18, 0.75 * opacity_);
+        cr->set_line_width(1.5);
+        cr->set_dash(std::vector<double>{5.0, 4.0}, 0.0);
+        cr->rectangle(0.75, 0.75, width - 1.5, height - 1.5);
+        cr->stroke();
+        cr->restore();
+    } else {
+        cr->set_source_rgba(0.25, 0.72, 1.0, 0.85 * opacity_);
+        cr->set_line_width(1.5);
+        cr->rectangle(0.75, 0.75, width - 1.5, height - 1.5);
+        cr->stroke();
+    }
 }
 
 PinManager::PinManager(std::size_t max_decoded_bytes)
@@ -808,6 +819,24 @@ void PinManager::toggle_visibility() {
         } else {
             p->hide();
         }
+    }
+}
+
+void PinManager::toggle_passthrough() {
+    bool any_passthrough = false;
+    for (const auto& p : pins_) {
+        if (p->passthrough()) {
+            any_passthrough = true;
+            break;
+        }
+    }
+    const bool target = !any_passthrough;
+    for (auto& p : pins_) {
+        p->set_passthrough(target);
+        if (!target && visible_) {
+            p->present();
+        }
+        p->queue_draw();
     }
 }
 
