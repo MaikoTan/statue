@@ -1,0 +1,44 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "services/snap.hpp"
+
+#include <cairomm/context.h>
+#include <cairomm/surface.h>
+
+TEST_CASE("SnapService snaps points to window edges within threshold", "[snap]") {
+    statue::services::SnapService snap;
+    snap.set_window_targets({
+        {statue::util::RectI{100, 200, 400, 300}, statue::services::SnapSource::Window, "term"},
+    });
+
+    const auto hit = snap.snap_point(106, 495, 10);
+    REQUIRE(hit.x == 100);
+    REQUIRE(hit.y == 500);
+    REQUIRE(hit.guide_x == 100);
+    REQUIRE(hit.guide_y == 500);
+
+    const auto miss = snap.snap_point(150, 300, 10);
+    REQUIRE(miss.x == 150);
+    REQUIRE(miss.y == 300);
+    REQUIRE_FALSE(miss.guide_x.has_value());
+}
+
+TEST_CASE("SnapService detects high-contrast edge region", "[snap]") {
+    auto surf = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, 200, 200);
+    {
+        auto cr = Cairo::Context::create(surf);
+        cr->set_source_rgba(0.0, 0.0, 0.0, 1.0);
+        cr->paint();
+        cr->set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        cr->rectangle(40, 50, 100, 80);
+        cr->fill();
+    }
+
+    statue::services::SnapService snap;
+    const auto region = snap.detect_edge_region_at(surf, 1.0, 90, 90);
+    REQUIRE(region.has_value());
+    REQUIRE(region->rect.x >= 38);
+    REQUIRE(region->rect.x <= 42);
+    REQUIRE(region->rect.width >= 95);
+    REQUIRE(region->rect.height >= 75);
+}

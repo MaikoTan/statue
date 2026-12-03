@@ -14,6 +14,7 @@ find_package(nlohmann_json REQUIRED)
 
 # 核心基础库（供主程序与单元测试共享）
 add_library(statue_core STATIC
+    src/app/daemon.cpp
     src/capture/kwin_screenshot2.cpp
     src/model/document.cpp
     src/overlay/editor.cpp
@@ -21,6 +22,9 @@ add_library(statue_core STATIC
     src/overlay/pin.cpp
     src/overlay/selection.cpp
     src/services/clipboard.cpp
+    src/services/memory.cpp
+    src/services/ocr.cpp
+    src/services/snap.cpp
 )
 target_include_directories(statue_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -49,7 +53,9 @@ if(Catch2_FOUND)
     add_executable(statue_tests
         tests/test_commands.cpp
         tests/test_coords.cpp
+        tests/test_memory.cpp
         tests/test_pixel_format.cpp
+        tests/test_snap.cpp
     )
     target_link_libraries(statue_tests PRIVATE
         statue_core

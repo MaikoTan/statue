@@ -19,11 +19,13 @@ namespace statue::overlay {
 SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                                  double scale,
                                  ConfirmCallback on_confirm,
-                                 CancelCallback on_cancel)
+                                 CancelCallback on_cancel,
+                                 std::vector<services::SnapTarget> window_targets)
     : snapshot_(std::move(snapshot))
     , scale_(scale > 0.0 ? scale : 1.0)
     , on_confirm_(std::move(on_confirm))
     , on_cancel_(std::move(on_cancel)) {
+    snap_.set_window_targets(std::move(window_targets));
     set_decorated(false);
     set_name("statue-selection");
 
@@ -52,10 +54,20 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
         if (!dragging_) {
             return;
         }
-        const int x1 = static_cast<int>(std::lround(drag_start_x_));
-        const int y1 = static_cast<int>(std::lround(drag_start_y_));
-        const int x2 = static_cast<int>(std::lround(drag_start_x_ + offset_x));
-        const int y2 = static_cast<int>(std::lround(drag_start_y_ + offset_y));
+        int x1 = static_cast<int>(std::lround(drag_start_x_));
+        int y1 = static_cast<int>(std::lround(drag_start_y_));
+        int x2 = static_cast<int>(std::lround(drag_start_x_ + offset_x));
+        int y2 = static_cast<int>(std::lround(drag_start_y_ + offset_y));
+        if (!shift_held_) {
+            const auto snapped = snap_.snap_point(x2, y2, 10);
+            x2 = snapped.x;
+            y2 = snapped.y;
+            guide_x_ = snapped.guide_x;
+            guide_y_ = snapped.guide_y;
+        } else {
+            guide_x_.reset();
+            guide_y_.reset();
+        }
         selection_ = util::RectI::from_points(x1, y1, x2, y2);
         cursor_x_ = drag_start_x_ + offset_x;
         cursor_y_ = drag_start_y_ + offset_y;
@@ -66,10 +78,23 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             return;
         }
         dragging_ = false;
-        const int x1 = static_cast<int>(std::lround(drag_start_x_));
-        const int y1 = static_cast<int>(std::lround(drag_start_y_));
-        const int x2 = static_cast<int>(std::lround(drag_start_x_ + offset_x));
-        const int y2 = static_cast<int>(std::lround(drag_start_y_ + offset_y));
+        guide_x_.reset();
+        guide_y_.reset();
+        // 如果只是轻点（未拖动），且悬停命中自动吸附区块，则直接选中该区块
+        if (std::hypot(offset_x, offset_y) < 4.0 && hover_snap_.has_value()) {
+            selection_ = hover_snap_->rect;
+            area_.queue_draw();
+            return;
+        }
+        int x1 = static_cast<int>(std::lround(drag_start_x_));
+        int y1 = static_cast<int>(std::lround(drag_start_y_));
+        int x2 = static_cast<int>(std::lround(drag_start_x_ + offset_x));
+        int y2 = static_cast<int>(std::lround(drag_start_y_ + offset_y));
+        if (!shift_held_) {
+            const auto snapped = snap_.snap_point(x2, y2, 10);
+            x2 = snapped.x;
+            y2 = snapped.y;
+        }
         selection_ = util::RectI::from_points(x1, y1, x2, y2);
         area_.queue_draw();
     });
@@ -88,20 +113,32 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
     });
     area_.add_controller(click);
 
-    // 鼠标移动用于十字准星与坐标取色 HUD
+    // 鼠标移动用于十字准星与自动吸附命中预览
     auto motion = Gtk::EventControllerMotion::create();
     motion->signal_motion().connect([this](double x, double y) {
         cursor_x_ = x;
         cursor_y_ = y;
         has_cursor_ = true;
+        if (!dragging_ && selection_.is_empty() && !shift_held_) {
+            hover_snap_ = snap_.hit_test(
+                snapshot_, scale_, static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
+        } else if (shift_held_) {
+            hover_snap_.reset();
+        }
         area_.queue_draw();
     });
     area_.add_controller(motion);
 
-    // 键盘快捷键：Esc 取消，Enter/Ctrl+C 确认
+    // 键盘快捷键：Esc 取消，Enter/Ctrl+C 确认，Shift 临时禁用吸附
     auto key = Gtk::EventControllerKey::create();
     key->signal_key_pressed().connect(
         [this](guint keyval, guint, Gdk::ModifierType state) -> bool {
+            if (keyval == GDK_KEY_Shift_L || keyval == GDK_KEY_Shift_R) {
+                shift_held_ = true;
+                hover_snap_.reset();
+                area_.queue_draw();
+                return false;
+            }
             if (keyval == GDK_KEY_Escape) {
                 cancel_selection();
                 return true;
@@ -115,6 +152,13 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                 }
             }
             return false;
+        },
+        false);
+    key->signal_key_released().connect(
+        [this](guint keyval, guint, Gdk::ModifierType) {
+            if (keyval == GDK_KEY_Shift_L || keyval == GDK_KEY_Shift_R) {
+                shift_held_ = false;
+            }
         },
         false);
     add_controller(key);
@@ -137,6 +181,18 @@ void SelectionWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width
     if (selection_.is_empty()) {
         cr->rectangle(0, 0, width, height);
         cr->fill();
+
+        // 悬停自动吸附预览框
+        if (hover_snap_.has_value() && !hover_snap_->rect.is_empty()) {
+            const auto h = hover_snap_->rect.clamped(width, height);
+            cr->save();
+            cr->set_source_rgba(1.0, 0.65, 0.15, 0.90);
+            cr->set_line_width(2.0);
+            cr->set_dash(std::vector<double>{6.0, 4.0}, 0.0);
+            cr->rectangle(h.x + 1.0, h.y + 1.0, h.width - 2.0, h.height - 2.0);
+            cr->stroke();
+            cr->restore();
+        }
     } else {
         const auto s = selection_.clamped(width, height);
         // 上、下、左、右四块遮罩，选区内保持原图亮度
@@ -193,7 +249,21 @@ void SelectionWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width
         cr->show_text(label);
     }
 
-    // 5. 未拖拽时绘制轻量十字准星，方便精准对齐边缘
+    // 5. 未拖拽时绘制轻量十字准星，拖拽吸附时绘制磁力辅助线
+    if (guide_x_.has_value()) {
+        cr->set_source_rgba(1.0, 0.65, 0.15, 0.85);
+        cr->set_line_width(1.2);
+        cr->move_to(*guide_x_, 0);
+        cr->line_to(*guide_x_, height);
+        cr->stroke();
+    }
+    if (guide_y_.has_value()) {
+        cr->set_source_rgba(1.0, 0.65, 0.15, 0.85);
+        cr->set_line_width(1.2);
+        cr->move_to(0, *guide_y_);
+        cr->line_to(width, *guide_y_);
+        cr->stroke();
+    }
     if (has_cursor_ && (dragging_ || selection_.is_empty())) {
         cr->set_source_rgba(0.18, 0.72, 1.0, 0.45);
         cr->set_line_width(1.0);

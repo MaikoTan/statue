@@ -1,5 +1,6 @@
 #pragma once
 
+#include "services/snap.hpp"
 #include "util/coords.hpp"
 
 #include <cairomm/surface.h>
@@ -21,7 +22,8 @@ public:
     SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                     double scale,
                     ConfirmCallback on_confirm,
-                    CancelCallback on_cancel = nullptr);
+                    CancelCallback on_cancel = nullptr,
+                    std::vector<services::SnapTarget> window_targets = {});
 
 private:
     void on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);
@@ -42,7 +44,13 @@ private:
     double cursor_x_ = 0.0;
     double cursor_y_ = 0.0;
     bool has_cursor_ = false;
+    bool shift_held_ = false;
     util::RectI selection_;
+
+    services::SnapService snap_;
+    std::optional<services::SnapTarget> hover_snap_;
+    std::optional<int> guide_x_;
+    std::optional<int> guide_y_;
 };
 
 }  // namespace statue::overlay
