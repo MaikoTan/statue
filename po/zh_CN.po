@@ -63,6 +63,21 @@ msgstr "高亮"
 msgid "Mosaic"
 msgstr "马赛克"
 
+msgid "Pixelate"
+msgstr "像素化"
+
+msgid "Blur"
+msgstr "模糊"
+
+msgid "Mosaic rectangle"
+msgstr "矩形区域"
+
+msgid "Mosaic ellipse"
+msgstr "椭圆区域"
+
+msgid "Mosaic brush"
+msgstr "画笔涂抹"
+
 msgid "Text"
 msgstr "文字"
 

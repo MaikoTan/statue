@@ -147,9 +147,15 @@ EditorWindow::EditorWindow(Cairo::RefPtr<Cairo::ImageSurface> image,
         cmd.filled = toolbar_->filled();
         cmd.line_dash = toolbar_->line_dash();
         cmd.arrow_style = toolbar_->arrow_style();
+        cmd.mosaic_style = toolbar_->mosaic_style();
+        cmd.mosaic_shape = toolbar_->mosaic_shape();
+        cmd.mosaic_blur_radius = toolbar_->mosaic_blur_radius();
+        cmd.mosaic_brush_radius = toolbar_->mosaic_brush_radius();
         cmd.start = {x * scale_, y * scale_};
         cmd.end = cmd.start;
-        if (*tool == model::ToolType::Freehand) {
+        if (*tool == model::ToolType::Freehand ||
+            (*tool == model::ToolType::Mosaic &&
+             cmd.mosaic_shape == model::MosaicShape::Brush)) {
             cmd.points.push_back(cmd.start);
         }
         preview_cmd_ = std::move(cmd);

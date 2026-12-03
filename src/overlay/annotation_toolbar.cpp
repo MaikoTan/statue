@@ -1,4 +1,5 @@
 #include "overlay/annotation_toolbar.hpp"
+#include "model/mosaic.hpp"
 #include "util/i18n.hpp"
 
 #include <gtkmm/cssprovider.h>
@@ -259,6 +260,70 @@ void draw_arrow_head(const Cairo::RefPtr<Cairo::Context>& cr,
     cr->restore();
 }
 
+Gtk::DrawingArea* make_mosaic_style_preview(model::MosaicStyle style) {
+    auto* area = Gtk::make_managed<Gtk::DrawingArea>();
+    area->set_content_width(20);
+    area->set_content_height(16);
+    area->set_halign(Gtk::Align::CENTER);
+    area->set_valign(Gtk::Align::CENTER);
+    area->set_draw_func([style](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+        if (style == model::MosaicStyle::Pixelate) {
+            // 棋盘格：明暗交替的方块
+            const int cell = 4;
+            for (int y = 0; y < h; y += cell) {
+                for (int x = 0; x < w; x += cell) {
+                    const bool dark = ((x / cell) + (y / cell)) % 2 == 0;
+                    cr->set_source_rgba(0.94, 0.96, 1.0, dark ? 0.95 : 0.45);
+                    cr->rectangle(x, y, cell, cell);
+                    cr->fill();
+                }
+            }
+        } else {
+            // 高斯模糊：柔和渐变球
+            const double cx = w * 0.5;
+            const double cy = h * 0.5;
+            auto grad = Cairo::RadialGradient::create(cx, cy, 0.5, cx, cy, w * 0.45);
+            grad->add_color_stop_rgba(0.0, 0.94, 0.96, 1.0, 1.0);
+            grad->add_color_stop_rgba(1.0, 0.94, 0.96, 1.0, 0.25);
+            cr->set_source(grad);
+            cr->arc(cx, cy, w * 0.45, 0.0, 2.0 * M_PI);
+            cr->fill();
+        }
+    });
+    return area;
+}
+
+Gtk::DrawingArea* make_mosaic_shape_preview(model::MosaicShape shape) {
+    auto* area = Gtk::make_managed<Gtk::DrawingArea>();
+    area->set_content_width(20);
+    area->set_content_height(16);
+    area->set_halign(Gtk::Align::CENTER);
+    area->set_valign(Gtk::Align::CENTER);
+    area->set_draw_func([shape](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+        cr->set_source_rgba(0.94, 0.96, 1.0, 0.9);
+        switch (shape) {
+            case model::MosaicShape::Rect:
+                cr->set_line_width(1.6);
+                cr->rectangle(1.5, 2.5, w - 3.0, h - 5.0);
+                cr->stroke();
+                break;
+            case model::MosaicShape::Ellipse:
+                cr->set_line_width(1.6);
+                cr->arc(w * 0.5, h * 0.5, (w - 4.0) * 0.5, 0.0, 2.0 * M_PI);
+                cr->stroke();
+                break;
+            case model::MosaicShape::Brush:
+                cr->set_line_width(3.0);
+                cr->set_line_cap(Cairo::Context::LineCap::ROUND);
+                cr->move_to(3.0, h - 4.0);
+                cr->line_to(w - 4.0, 4.0);
+                cr->stroke();
+                break;
+        }
+    });
+    return area;
+}
+
 Gtk::DrawingArea* make_dash_preview(model::LineDash dash) {
     auto* area = Gtk::make_managed<Gtk::DrawingArea>();
     area->set_content_width(20);
@@ -387,55 +452,8 @@ void render_mosaic(const Cairo::RefPtr<Cairo::Context>& cr,
                    double sample_oy,
                    double draw_ox,
                    double draw_oy) {
-    if (!base_surface) {
-        return;
-    }
-    const int img_w = base_surface->get_width();
-    const int img_h = base_surface->get_height();
-    const int stride = base_surface->get_stride();
-    const std::uint8_t* data = base_surface->get_data();
-    if (!data) {
-        return;
-    }
-
-    const int rel_left = static_cast<int>(std::floor(std::min(cmd.start.x, cmd.end.x)));
-    const int rel_top = static_cast<int>(std::floor(std::min(cmd.start.y, cmd.end.y)));
-    const int rel_right = static_cast<int>(std::ceil(std::max(cmd.start.x, cmd.end.x)));
-    const int rel_bottom = static_cast<int>(std::ceil(std::max(cmd.start.y, cmd.end.y)));
-
-    const int left = std::clamp(static_cast<int>(std::lround(sample_ox)) + rel_left, 0, img_w);
-    const int top = std::clamp(static_cast<int>(std::lround(sample_oy)) + rel_top, 0, img_h);
-    const int right = std::clamp(static_cast<int>(std::lround(sample_ox)) + rel_right, 0, img_w);
-    const int bottom = std::clamp(static_cast<int>(std::lround(sample_oy)) + rel_bottom, 0, img_h);
-    const int block = std::max(4, cmd.mosaic_block_size);
-    const double delta_x = draw_ox - sample_ox;
-    const double delta_y = draw_oy - sample_oy;
-
-    for (int by = top; by < bottom; by += block) {
-        const int bh = std::min(block, bottom - by);
-        for (int bx = left; bx < right; bx += block) {
-            const int bw = std::min(block, right - bx);
-            std::uint64_t sum_b = 0, sum_g = 0, sum_r = 0, count = 0;
-            for (int py = by; py < by + bh; ++py) {
-                const std::uint8_t* row = data + static_cast<std::size_t>(py) * stride;
-                for (int px = bx; px < bx + bw; ++px) {
-                    const int i = px * 4;
-                    sum_b += row[i + 0];
-                    sum_g += row[i + 1];
-                    sum_r += row[i + 2];
-                    ++count;
-                }
-            }
-            if (count > 0) {
-                cr->set_source_rgba(static_cast<double>(sum_r) / (255.0 * count),
-                                    static_cast<double>(sum_g) / (255.0 * count),
-                                    static_cast<double>(sum_b) / (255.0 * count),
-                                    1.0);
-                cr->rectangle(bx + delta_x, by + delta_y, bw, bh);
-                cr->fill();
-            }
-        }
-    }
+    // 委托共享实现，支持像素化/模糊样式与矩形/椭圆/画笔形状
+    model::mosaic::render_effect(cr, base_surface, cmd, sample_ox, sample_oy, draw_ox, draw_oy);
 }
 
 }  // namespace
@@ -630,7 +648,6 @@ double AnnotationToolbar::font_size() const noexcept {
 int AnnotationToolbar::mosaic_block_size() const noexcept {
     return std::max(4, static_cast<int>(std::lround(size_value_ * 2.0)));
 }
-
 void AnnotationToolbar::set_undo_redo_sensitive(bool can_undo, bool can_redo) {
     if (undo_btn_) {
         undo_btn_->set_sensitive(can_undo);
@@ -655,7 +672,13 @@ void AnnotationToolbar::update_size_label() {
     if (active_tool_ == model::ToolType::Text) {
         std::snprintf(buf, sizeof(buf), "%dpx", static_cast<int>(std::lround(font_size())));
     } else if (active_tool_ == model::ToolType::Mosaic) {
-        std::snprintf(buf, sizeof(buf), "%dpx", mosaic_block_size());
+        if (active_mosaic_style_ == model::MosaicStyle::Blur) {
+            std::snprintf(buf, sizeof(buf), "%dpx", static_cast<int>(std::lround(size_value_)));
+        } else if (active_mosaic_shape_ == model::MosaicShape::Brush) {
+            std::snprintf(buf, sizeof(buf), "r%d", static_cast<int>(std::lround(mosaic_brush_radius())));
+        } else {
+            std::snprintf(buf, sizeof(buf), "%dpx", mosaic_block_size());
+        }
     } else {
         std::snprintf(buf, sizeof(buf), "%dpx", static_cast<int>(std::lround(line_width())));
     }
@@ -818,8 +841,7 @@ void AnnotationToolbar::setup_sub_toolbar() {
     sub_toolbar_.append(size_label_);
 
     // 2. 虚线样式（实线 / 虚线 / 点画线 / 点线）
-    sub_toolbar_.append(dash_sep_);
-    struct DashDef {
+    sub_toolbar_.append(dash_sep_);    struct DashDef {
         model::LineDash dash;
         const char* tip;
     };
@@ -882,8 +904,7 @@ void AnnotationToolbar::setup_sub_toolbar() {
     sub_toolbar_.append(arrow_box_);
 
     // 4. 矩形/椭圆填充模式
-    sub_toolbar_.append(style_sep_);
-    auto* outline_btn = Gtk::make_managed<Gtk::ToggleButton>();
+    sub_toolbar_.append(style_sep_);    auto* outline_btn = Gtk::make_managed<Gtk::ToggleButton>();
     outline_btn->set_child(*make_icon(IconKind::StyleOutline));
     outline_btn->set_tooltip_text(_("Outline"));
     outline_btn->set_active(true);
@@ -906,6 +927,65 @@ void AnnotationToolbar::setup_sub_toolbar() {
     style_box_.append(*outline_btn);
     style_box_.append(*fill_btn);
     sub_toolbar_.append(style_box_);
+
+    // 4.5 马赛克样式（像素化 / 模糊）与作用形状（矩形 / 椭圆 / 画笔）
+    sub_toolbar_.append(mosaic_sep_);
+    Gtk::ToggleButton* first_mosaic_style_btn = nullptr;
+    struct MosaicStyleDef {
+        model::MosaicStyle style;
+        const char* tip;
+    };
+    const std::array<MosaicStyleDef, 2> mosaic_styles{{
+        {model::MosaicStyle::Pixelate, "Pixelate"},
+        {model::MosaicStyle::Blur, "Blur"},
+    }};
+    for (const auto& s : mosaic_styles) {
+        auto* btn = Gtk::make_managed<Gtk::ToggleButton>();
+        btn->set_child(*make_mosaic_style_preview(s.style));
+        btn->set_tooltip_text(_(s.tip));
+        if (!first_mosaic_style_btn) {
+            first_mosaic_style_btn = btn;
+            btn->set_active(true);
+        } else {
+            btn->set_group(*first_mosaic_style_btn);
+        }
+        btn->signal_toggled().connect([this, btn, style = s.style]() {
+            if (btn->get_active()) {
+                active_mosaic_style_ = style;
+            }
+        });
+        mosaic_style_box_.append(*btn);
+    }
+    sub_toolbar_.append(mosaic_style_box_);
+
+    Gtk::ToggleButton* first_mosaic_shape_btn = nullptr;
+    struct MosaicShapeDef {
+        model::MosaicShape shape;
+        const char* tip;
+    };
+    const std::array<MosaicShapeDef, 3> mosaic_shapes{{
+        {model::MosaicShape::Rect, "Mosaic rectangle"},
+        {model::MosaicShape::Ellipse, "Mosaic ellipse"},
+        {model::MosaicShape::Brush, "Mosaic brush"},
+    }};
+    for (const auto& s : mosaic_shapes) {
+        auto* btn = Gtk::make_managed<Gtk::ToggleButton>();
+        btn->set_child(*make_mosaic_shape_preview(s.shape));
+        btn->set_tooltip_text(_(s.tip));
+        if (!first_mosaic_shape_btn) {
+            first_mosaic_shape_btn = btn;
+            btn->set_active(true);
+        } else {
+            btn->set_group(*first_mosaic_shape_btn);
+        }
+        btn->signal_toggled().connect([this, btn, shape = s.shape]() {
+            if (btn->get_active()) {
+                active_mosaic_shape_ = shape;
+            }
+        });
+        mosaic_shape_box_.append(*btn);
+    }
+    sub_toolbar_.append(mosaic_shape_box_);
 
     // 5. 常用色板 + 自定义 HSV 选色弹窗
     sub_toolbar_.append(color_sep_);
@@ -1153,6 +1233,7 @@ void AnnotationToolbar::update_sub_toolbar_visibility() {
         return;
     }
     const auto t = *active_tool_;
+    const bool is_mosaic = (t == model::ToolType::Mosaic);
     const bool show_dash = (t == model::ToolType::Rect || t == model::ToolType::Ellipse ||
                             t == model::ToolType::Line || t == model::ToolType::Freehand);
     const bool show_arrow = (t == model::ToolType::Line);
@@ -1165,6 +1246,9 @@ void AnnotationToolbar::update_sub_toolbar_visibility() {
     arrow_box_.set_visible(show_arrow);
     style_sep_.set_visible(show_fill);
     style_box_.set_visible(show_fill);
+    mosaic_sep_.set_visible(is_mosaic);
+    mosaic_style_box_.set_visible(is_mosaic);
+    mosaic_shape_box_.set_visible(is_mosaic);
     color_sep_.set_visible(show_color);
     color_box_.set_visible(show_color);
     update_size_label();

@@ -177,9 +177,15 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             cmd.filled = toolbar_->filled();
             cmd.line_dash = toolbar_->line_dash();
             cmd.arrow_style = toolbar_->arrow_style();
+            cmd.mosaic_style = toolbar_->mosaic_style();
+            cmd.mosaic_shape = toolbar_->mosaic_shape();
+            cmd.mosaic_blur_radius = toolbar_->mosaic_blur_radius();
+            cmd.mosaic_brush_radius = toolbar_->mosaic_brush_radius();
             cmd.start = {(x - selection_.x) * scale_, (y - selection_.y) * scale_};
             cmd.end = cmd.start;
-            if (*active_tool == model::ToolType::Freehand) {
+            if (*active_tool == model::ToolType::Freehand ||
+                (*active_tool == model::ToolType::Mosaic &&
+                 cmd.mosaic_shape == model::MosaicShape::Brush)) {
                 cmd.points.push_back(cmd.start);
             }
             preview_cmd_ = std::move(cmd);
@@ -281,7 +287,9 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             const model::Point2D rel{(cur_x - selection_.x) * scale_,
                                      (cur_y - selection_.y) * scale_};
             preview_cmd_->end = rel;
-            if (preview_cmd_->type == model::ToolType::Freehand) {
+            if (preview_cmd_->type == model::ToolType::Freehand ||
+                (preview_cmd_->type == model::ToolType::Mosaic &&
+                 preview_cmd_->mosaic_shape == model::MosaicShape::Brush)) {
                 preview_cmd_->points.push_back(rel);
             }
         }

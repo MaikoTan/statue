@@ -191,10 +191,16 @@ PinWindow::PinWindow(std::uint64_t id,
             cmd.filled = toolbar_->filled();
             cmd.line_dash = toolbar_->line_dash();
             cmd.arrow_style = toolbar_->arrow_style();
+            cmd.mosaic_style = toolbar_->mosaic_style();
+            cmd.mosaic_shape = toolbar_->mosaic_shape();
+            cmd.mosaic_blur_radius = toolbar_->mosaic_blur_radius();
+            cmd.mosaic_brush_radius = toolbar_->mosaic_brush_radius();
             cmd.start = {std::clamp(x * inv_scale, 0.0, static_cast<double>(img_width_)),
                          std::clamp(y * inv_scale, 0.0, static_cast<double>(img_height_))};
             cmd.end = cmd.start;
-            if (tool == model::ToolType::Freehand) {
+            if (tool == model::ToolType::Freehand ||
+                (tool == model::ToolType::Mosaic &&
+                 cmd.mosaic_shape == model::MosaicShape::Brush)) {
                 cmd.points.push_back(cmd.start);
             }
             preview_cmd_ = std::move(cmd);
@@ -215,7 +221,9 @@ PinWindow::PinWindow(std::uint64_t id,
                 std::clamp((sx + dx) * inv_scale, 0.0, static_cast<double>(img_width_)),
                 std::clamp((sy + dy) * inv_scale, 0.0, static_cast<double>(img_height_))};
             preview_cmd_->end = cur;
-            if (preview_cmd_->type == model::ToolType::Freehand) {
+            if (preview_cmd_->type == model::ToolType::Freehand ||
+                (preview_cmd_->type == model::ToolType::Mosaic &&
+                 preview_cmd_->mosaic_shape == model::MosaicShape::Brush)) {
                 preview_cmd_->points.push_back(cur);
             }
             area_.queue_draw();

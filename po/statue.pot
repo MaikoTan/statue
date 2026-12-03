@@ -63,6 +63,21 @@ msgstr ""
 msgid "Mosaic"
 msgstr ""
 
+msgid "Pixelate"
+msgstr ""
+
+msgid "Blur"
+msgstr ""
+
+msgid "Mosaic rectangle"
+msgstr ""
+
+msgid "Mosaic ellipse"
+msgstr ""
+
+msgid "Mosaic brush"
+msgstr ""
+
 msgid "Text"
 msgstr ""
 

@@ -59,6 +59,12 @@ public:
     [[nodiscard]] bool filled() const noexcept { return active_filled_; }
     [[nodiscard]] model::LineDash line_dash() const noexcept { return active_line_dash_; }
     [[nodiscard]] model::ArrowStyle arrow_style() const noexcept { return active_arrow_style_; }
+    [[nodiscard]] model::MosaicStyle mosaic_style() const noexcept { return active_mosaic_style_; }
+    [[nodiscard]] model::MosaicShape mosaic_shape() const noexcept { return active_mosaic_shape_; }
+    // 模糊强度：数值越大越模糊（像素化模式下为方块尺寸）
+    [[nodiscard]] double mosaic_blur_radius() const noexcept { return size_value_; }
+    // 画笔形状下的笔刷半径
+    [[nodiscard]] double mosaic_brush_radius() const noexcept { return std::max(4.0, size_value_ * 2.0); }
 
     void set_undo_redo_sensitive(bool can_undo, bool can_redo);
     void set_custom_color(const model::ColorRGBA& color);
@@ -89,6 +95,11 @@ private:
     Gtk::Separator style_sep_{Gtk::Orientation::VERTICAL};
     Gtk::Box style_box_{Gtk::Orientation::HORIZONTAL, 2};
 
+    // 马赛克样式（像素化 / 模糊）与作用形状（矩形 / 椭圆 / 画笔）
+    Gtk::Separator mosaic_sep_{Gtk::Orientation::VERTICAL};
+    Gtk::Box mosaic_style_box_{Gtk::Orientation::HORIZONTAL, 2};
+    Gtk::Box mosaic_shape_box_{Gtk::Orientation::HORIZONTAL, 2};
+
     // 颜色选择与自定义 HSV 选色弹窗
     Gtk::Separator color_sep_{Gtk::Orientation::VERTICAL};
     Gtk::Box color_box_{Gtk::Orientation::HORIZONTAL, 3};
@@ -111,6 +122,8 @@ private:
     bool active_filled_ = false;
     model::LineDash active_line_dash_ = model::LineDash::Solid;
     model::ArrowStyle active_arrow_style_ = model::ArrowStyle::None;
+    model::MosaicStyle active_mosaic_style_ = model::MosaicStyle::Pixelate;
+    model::MosaicShape active_mosaic_shape_ = model::MosaicShape::Rect;
     std::size_t active_color_idx_ = 0;
 
     // HSV 状态（0..360, 0..1, 0..1）
