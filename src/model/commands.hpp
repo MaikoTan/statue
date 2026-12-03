@@ -32,6 +32,19 @@ enum class ArrowStyle {
     Open,
 };
 
+// 马赛克/模糊处理样式
+enum class MosaicStyle {
+    Pixelate,  // 像素化（方块马赛克）
+    Blur,      // 高斯近似模糊
+};
+
+// 马赛克作用形状
+enum class MosaicShape {
+    Rect,   // 拖拽矩形
+    Ellipse,// 拖拽椭圆
+    Brush,  // 画笔涂抹
+};
+
 struct ColorRGBA {
     double r = 1.0;
     double g = 0.22;
@@ -58,6 +71,10 @@ struct DrawCommand {
     bool filled = false;
     LineDash line_dash = LineDash::Solid;
     ArrowStyle arrow_style = ArrowStyle::None;
+    MosaicStyle mosaic_style = MosaicStyle::Pixelate;
+    MosaicShape mosaic_shape = MosaicShape::Rect;
+    double mosaic_blur_radius = 6.0;
+    double mosaic_brush_radius = 12.0;
 };
 
 }  // namespace statue::model

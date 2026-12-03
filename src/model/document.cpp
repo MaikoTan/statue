@@ -1,5 +1,7 @@
 #include "model/document.hpp"
 
+#include "model/mosaic.hpp"
+
 #include <pangomm/fontdescription.h>
 #include <pangomm/layout.h>
 
@@ -276,50 +278,8 @@ void ScreenshotDocument::render_command(const Cairo::RefPtr<Cairo::Context>& cr,
 
 void ScreenshotDocument::render_mosaic(const Cairo::RefPtr<Cairo::Context>& cr,
                                        const DrawCommand& cmd) const {
-    const int img_w = original_->get_width();
-    const int img_h = original_->get_height();
-    const int stride = original_->get_stride();
-    const std::uint8_t* data = original_->get_data();
-    if (!data || img_w <= 0 || img_h <= 0) {
-        return;
-    }
-
-    const int left = std::clamp(static_cast<int>(std::floor(std::min(cmd.start.x, cmd.end.x))), 0, img_w);
-    const int top = std::clamp(static_cast<int>(std::floor(std::min(cmd.start.y, cmd.end.y))), 0, img_h);
-    const int right = std::clamp(static_cast<int>(std::ceil(std::max(cmd.start.x, cmd.end.x))), 0, img_w);
-    const int bottom = std::clamp(static_cast<int>(std::ceil(std::max(cmd.start.y, cmd.end.y))), 0, img_h);
-    const int block = std::max(4, cmd.mosaic_block_size);
-
-    for (int by = top; by < bottom; by += block) {
-        const int bh = std::min(block, bottom - by);
-        for (int bx = left; bx < right; bx += block) {
-            const int bw = std::min(block, right - bx);
-            std::uint64_t sum_b = 0;
-            std::uint64_t sum_g = 0;
-            std::uint64_t sum_r = 0;
-            std::uint64_t count = 0;
-
-            for (int py = by; py < by + bh; ++py) {
-                const std::uint8_t* row = data + static_cast<std::size_t>(py) * stride;
-                for (int px = bx; px < bx + bw; ++px) {
-                    const int i = px * 4;
-                    sum_b += row[i + 0];
-                    sum_g += row[i + 1];
-                    sum_r += row[i + 2];
-                    ++count;
-                }
-            }
-
-            if (count > 0) {
-                const double r = static_cast<double>(sum_r) / (255.0 * count);
-                const double g = static_cast<double>(sum_g) / (255.0 * count);
-                const double b = static_cast<double>(sum_b) / (255.0 * count);
-                cr->set_source_rgba(r, g, b, 1.0);
-                cr->rectangle(bx, by, bw, bh);
-                cr->fill();
-            }
-        }
-    }
+    // 委托共享实现，支持像素化/模糊样式与矩形/椭圆/画笔形状
+    mosaic::render_effect(cr, original_, cmd, 0.0, 0.0, 0.0, 0.0);
 }
 
 }  // namespace statue::model
