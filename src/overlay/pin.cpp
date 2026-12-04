@@ -738,9 +738,10 @@ void PinWindow::setup_context_menu() {
         const char* icon_file;
         const char* accel;
         std::function<void()> action;
+        bool separator_before = false;
     };
     const std::vector<ItemDef> items = {
-        {_("Annotate"), "menu-annotate.svg", nullptr,
+        {_("Annotate"), "menu-annotate.svg", "Space",
          [this]() { set_annotating(!annotating_); }},
         {_("Recognize Text"), "menu-ocr.svg", nullptr,
          [this]() {
@@ -766,11 +767,37 @@ void PinWindow::setup_context_menu() {
                  }
              }
              services::copy_png_to_clipboard(png_bytes_);
+         },
+         true},
+        {_("Save As..."), "menu-save.svg", "Ctrl+S", [this]() { save_to_file_dialog(); }},
+        {_("Replace from Clipboard"), "menu-paste.svg", "Ctrl+V",
+         [this]() { replace_from_clipboard(); }},
+        {_("Clear Annotations"), "menu-clear.svg", "Ctrl+Shift+Z",
+         [this]() {
+             if (annotating_) {
+                 commit_text_input();
+             }
+             commands_.clear();
+             cmd_cursor_ = 0;
+             gizmo_.clear_selection();
+             preview_cmd_.reset();
+             update_undo_redo_state();
+             area_.queue_draw();
          }},
-        {_("Save As..."), "menu-save.svg", nullptr,
-         [this]() { save_to_file_dialog(); }},
+        {_("Rotate Clockwise"), "menu-rotate-cw.svg", "1",
+         [this]() { transform_image(1); }, true},
+        {_("Rotate Counterclockwise"), "menu-rotate-ccw.svg", "2",
+         [this]() { transform_image(2); }},
+        {_("Flip Horizontal"), "menu-flip-h.svg", "3",
+         [this]() { transform_image(3); }},
+        {_("Flip Vertical"), "menu-flip-v.svg", "4",
+         [this]() { transform_image(4); }},
+        {_("Grayscale"), "menu-grayscale.svg", "5",
+         [this]() { transform_image(5); }},
+        {_("Invert Colors"), "menu-invert.svg", "6",
+         [this]() { transform_image(6); }},
         {_("Click-through"), "menu-passthrough.svg", "P",
-         [this]() { set_passthrough(!passthrough_); }},
+         [this]() { set_passthrough(!passthrough_); }, true},
         {_("Hide Pin"), "menu-hide.svg", nullptr,
          [this]() { hide(); }},
         {_("Close Pin"), "menu-close.svg", "Esc",
@@ -783,9 +810,8 @@ void PinWindow::setup_context_menu() {
          }},
     };
 
-    for (std::size_t i = 0; i < items.size(); ++i) {
-        const auto& def = items[i];
-        if (i == 2 || i == 5) {
+    for (const auto& def : items) {
+        if (def.separator_before) {
             box->append(*Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::HORIZONTAL));
         }
 
