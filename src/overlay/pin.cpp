@@ -598,7 +598,8 @@ void PinWindow::setup_context_menu() {
         icon->set_halign(Gtk::Align::CENTER);
         icon->set_valign(Gtk::Align::CENTER);
         const std::string icon_path = resolve_icon_path(def.icon_file);
-        icon->set_draw_func([icon_path](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+        // 图标作为 alpha mask 渲染，颜色取自控件前景色，自动适配深色/浅色主题
+        icon->set_draw_func([this, icon, icon_path](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
             if (icon_path.empty()) {
                 return;
             }
@@ -610,9 +611,22 @@ void PinWindow::setup_context_menu() {
             if (!handle) {
                 return;
             }
-            RsvgRectangle viewport{0.0, 0.0, static_cast<double>(w), static_cast<double>(h)};
-            rsvg_handle_render_document(handle, cr->cobj(), &viewport, nullptr);
+
+            const int scale_factor = 2;
+            auto mask = Cairo::ImageSurface::create(
+                Cairo::Surface::Format::ARGB32, w * scale_factor, h * scale_factor);
+            auto mcr = Cairo::Context::create(mask);
+            RsvgRectangle viewport{0.0, 0.0, static_cast<double>(w * scale_factor),
+                                   static_cast<double>(h * scale_factor)};
+            rsvg_handle_render_document(handle, mcr->cobj(), &viewport, nullptr);
             g_object_unref(handle);
+
+            const Gdk::RGBA fg = icon->get_color();
+            cr->save();
+            cr->set_source_rgba(fg.get_red(), fg.get_green(), fg.get_blue(), fg.get_alpha());
+            cr->scale(1.0 / scale_factor, 1.0 / scale_factor);
+            cr->mask(mask, 0.0, 0.0);
+            cr->restore();
         });
         row->append(*icon);
 
