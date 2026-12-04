@@ -547,7 +547,7 @@ void PinWindow::setup_context_menu() {
                  }
              }
          }},
-        {_("Copy Image"), "menu-copy.svg", "<Control>c",
+        {_("Copy Image"), "menu-copy.svg", "Ctrl+C",
          [this]() {
              if (annotating_) {
                  commit_text_input();
@@ -566,11 +566,11 @@ void PinWindow::setup_context_menu() {
          }},
         {_("Save As..."), "menu-save.svg", nullptr,
          [this]() { save_to_file_dialog(); }},
-        {_("Click-through"), "menu-passthrough.svg", "p",
+        {_("Click-through"), "menu-passthrough.svg", "P",
          [this]() { set_passthrough(!passthrough_); }},
         {_("Hide Pin"), "menu-hide.svg", nullptr,
          [this]() { hide(); }},
-        {_("Close Pin"), "menu-close.svg", "Escape",
+        {_("Close Pin"), "menu-close.svg", "Esc",
          [this]() {
              if (manager_) {
                  manager_->remove_pin(id_);
@@ -620,12 +620,13 @@ void PinWindow::setup_context_menu() {
         label_box->set_hexpand(true);
         auto* label = Gtk::make_managed<Gtk::Label>(def.label);
         label->set_halign(Gtk::Align::START);
+        label->set_hexpand(true);
         label_box->append(*label);
         if (def.accel) {
             auto* accel_label = Gtk::make_managed<Gtk::Label>(def.accel);
             accel_label->add_css_class("dim-label");
             accel_label->set_halign(Gtk::Align::END);
-            accel_label->set_hexpand(true);
+            accel_label->set_hexpand(false);
             label_box->append(*accel_label);
         }
         row->append(*label_box);
