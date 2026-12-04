@@ -58,3 +58,18 @@ TEST_CASE("AT-SPI results are clamped to desktop bounds", "[snap][atspi]") {
         REQUIRE(t.rect.height > 0);
     }
 }
+
+TEST_CASE("SnapService prefers the smallest containing target", "[snap]") {
+    // 嵌套目标同时命中时应返回最具体的元素（面积最小者）
+    statue::services::SnapService snap;
+    snap.set_window_targets({
+        {statue::util::RectI{0, 0, 1920, 1080}, statue::services::SnapSource::Window, "desktop"},
+        {statue::util::RectI{100, 100, 400, 300}, statue::services::SnapSource::Window, "window"},
+        {statue::util::RectI{120, 120, 40, 20}, statue::services::SnapSource::AtSpi, "button"},
+    });
+
+    const auto hit = snap.hit_test(nullptr, 1.0, 130, 125);
+    REQUIRE(hit.has_value());
+    REQUIRE(hit->label == "button");
+    REQUIRE(hit->rect.width == 40);
+}

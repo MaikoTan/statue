@@ -1088,7 +1088,12 @@ void SelectionWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width
         if (hover_snap_.has_value() && !hover_snap_->rect.is_empty()) {
             const auto h = hover_snap_->rect.clamped(width, height);
             cr->save();
-            cr->set_source_rgba(0.18, 0.72, 1.0, 0.95);
+            // 元素级目标用橙色区分，便于确认 Tab 已切到 AT-SPI 检测
+            if (hover_snap_->source == services::SnapSource::AtSpi) {
+                cr->set_source_rgba(1.0, 0.62, 0.15, 0.95);
+            } else {
+                cr->set_source_rgba(0.18, 0.72, 1.0, 0.95);
+            }
             cr->set_line_width(2.5);
             cr->rectangle(h.x + 1.0, h.y + 1.0, h.width - 2.0, h.height - 2.0);
             cr->stroke();
@@ -1338,7 +1343,14 @@ void SelectionWindow::draw_magnifier(const Cairo::RefPtr<Cairo::Context>& cr, in
 
 void SelectionWindow::query_atspi_targets() {
     // AT-SPI 元素边界查询：阻塞式遍历可达树，作为 Tab 的实验性检测模式
-    auto targets = services::query_atspi_targets(true);
+    // 用快照的真实逻辑尺寸裁剪，避免 AT-SPI root extents 过期导致右侧/底部元素被误裁
+    int desk_w = 0;
+    int desk_h = 0;
+    if (snapshot_ && scale_ > 0.0) {
+        desk_w = static_cast<int>(snapshot_->get_width() / scale_);
+        desk_h = static_cast<int>(snapshot_->get_height() / scale_);
+    }
+    auto targets = services::query_atspi_targets(true, desk_w, desk_h);
     // 自身排除：查询结果里可能包含本 overlay 窗口
     targets.erase(std::remove_if(targets.begin(), targets.end(),
                                  [](const services::SnapTarget& t) {

@@ -56,6 +56,7 @@ private:
 };
 
 // 实验性 AT-SPI 元素边界查询（默认关闭，仅在显式开启时尝试）
-std::vector<SnapTarget> query_atspi_targets(bool enabled);
+// desk_w/desk_h 为真实桌面逻辑尺寸，用于裁剪与过滤全屏容器；<=0 时回退到 AT-SPI root 尺寸
+std::vector<SnapTarget> query_atspi_targets(bool enabled, int desk_w = 0, int desk_h = 0);
 
 }  // namespace statue::services

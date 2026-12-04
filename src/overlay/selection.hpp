@@ -144,7 +144,7 @@ private:
     std::optional<int> guide_x_;
     std::optional<int> guide_y_;
     bool snap_enabled_ = true;  // Tab 切换窗口/元素检测
-    // Tab 循环模式：0=窗口检测, 1=UI 元素检测(AT-SPI), 2=关闭吸附
+    // Tab 循环模式：0=窗口检测, 1=UI 元素检测(AT-SPI)
     int snap_source_mode_ = 0;
     std::vector<services::SnapTarget> window_targets_backup_;
     std::optional<util::RectI> previous_region_;  // R 键恢复的上一次成功选区

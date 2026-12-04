@@ -34,9 +34,12 @@ std::vector<SnapTarget> collect_atspi_tree(int max_depth, int max_nodes) {
         stack.pop_back();
 
         GError* err = nullptr;
-        if (ATSPI_IS_ACCESSIBLE(cur.node) && atspi_accessible_get_role(cur.node, &err) != ATSPI_ROLE_INVALID) {
+        const AtspiRole role = atspi_accessible_get_role(cur.node, &err);
+        if (ATSPI_IS_ACCESSIBLE(cur.node) && role != ATSPI_ROLE_INVALID) {
             const gint children = atspi_accessible_get_child_count(cur.node, nullptr);
-            if (children > 0) {
+            // 元素级检测：叶子控件（按钮/输入框等）才是真正有用的目标，
+            // 因此不再要求 children > 0；桌面根与 application 节点只是容器，跳过。
+            if (cur.depth > 0 && role != ATSPI_ROLE_APPLICATION) {
                 AtspiComponent* comp = ATSPI_COMPONENT(cur.node);
                 if (comp) {
                     AtspiRect* rect = atspi_component_get_extents(comp, ATSPI_COORD_TYPE_SCREEN, nullptr);
@@ -48,7 +51,7 @@ std::vector<SnapTarget> collect_atspi_tree(int max_depth, int max_nodes) {
                                         static_cast<int>(rect->width),
                                         static_cast<int>(rect->height)},
                             SnapSource::AtSpi,
-                            name && *name ? name : (cur.depth == 0 ? "desktop" : ""),
+                            name ? name : "",
                         });
                         g_free(name);
                     }
@@ -92,6 +95,14 @@ void clamp_to_desktop(std::vector<SnapTarget>& targets, int desk_w, int desk_h) 
     }
     targets.erase(std::remove_if(targets.begin(), targets.end(),
                                  [](const SnapTarget& t) { return t.rect.is_empty(); }),
+                  targets.end());
+    // 覆盖近乎整个桌面的容器（桌面框架、最大化窗口）会让 hover 永远命中它，
+    // 元素级检测里直接丢弃，只保留更具体的子控件
+    targets.erase(std::remove_if(targets.begin(), targets.end(),
+                                 [desk_w, desk_h](const SnapTarget& t) {
+                                     return t.rect.width >= desk_w * 98 / 100 &&
+                                            t.rect.height >= desk_h * 98 / 100;
+                                 }),
                   targets.end());
 }
 
@@ -181,12 +192,19 @@ std::optional<SnapTarget> SnapService::hit_test(
     double scale,
     int logical_x,
     int logical_y) const {
+    // 同名/嵌套目标会同时命中，选取面积最小者（最深、最具体的元素）
+    const SnapTarget* best = nullptr;
     for (const auto& t : window_targets_) {
         const auto& r = t.rect;
         if (logical_x >= r.x && logical_x <= r.x + r.width &&
             logical_y >= r.y && logical_y <= r.y + r.height) {
-            return t;
+            if (!best || r.width * r.height < best->rect.width * best->rect.height) {
+                best = &t;
+            }
         }
+    }
+    if (best) {
+        return *best;
     }
     return detect_edge_region_at(snapshot, scale, logical_x, logical_y);
 }
@@ -219,7 +237,7 @@ SnapResult SnapService::snap_point(int x, int y, int threshold) const {
     return res;
 }
 
-std::vector<SnapTarget> query_atspi_targets(bool enabled) {
+std::vector<SnapTarget> query_atspi_targets(bool enabled, int desk_w, int desk_h) {
     if (!enabled) {
         return {};
     }
@@ -232,26 +250,26 @@ std::vector<SnapTarget> query_atspi_targets(bool enabled) {
     if (rc < 0) {
         return {};
     }
-    auto targets = collect_atspi_tree(12, 4000);
-    // 桌面尺寸直接用 root 组件坐标（0,0,width,height）
-    if (AtspiAccessible* root = atspi_get_desktop(0)) {
-        GError* err = nullptr;
-        AtspiComponent* comp = ATSPI_COMPONENT(root);
-        AtspiRect* rect = comp ? atspi_component_get_extents(comp, ATSPI_COORD_TYPE_SCREEN, &err)
-                               : nullptr;
-        if (err) {
-            g_error_free(err);
+    auto targets = collect_atspi_tree(12, 20000);
+    // 根节点的 extents 在部分环境下是过期的（本机实测返回 1024x768，实际 1920x1080），
+    // 因此优先使用调用方传入的真实桌面尺寸，缺失时才回退到 root 组件坐标
+    if (desk_w <= 0 || desk_h <= 0) {
+        if (AtspiAccessible* root = atspi_get_desktop(0)) {
+            GError* err = nullptr;
+            AtspiComponent* comp = ATSPI_COMPONENT(root);
+            AtspiRect* rect = comp ? atspi_component_get_extents(comp, ATSPI_COORD_TYPE_SCREEN, &err)
+                                   : nullptr;
+            if (err) {
+                g_error_free(err);
+            }
+            if (rect) {
+                desk_w = static_cast<int>(rect->width);
+                desk_h = static_cast<int>(rect->height);
+                g_free(rect);
+            }
         }
-        if (rect) {
-            clamp_to_desktop(targets, static_cast<int>(rect->width),
-                             static_cast<int>(rect->height));
-            g_free(rect);
-        } else {
-            targets.clear();
-        }
-    } else {
-        targets.clear();
     }
+    clamp_to_desktop(targets, desk_w, desk_h);
     return targets;
 }
 
