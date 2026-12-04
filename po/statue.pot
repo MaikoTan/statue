@@ -132,6 +132,30 @@ msgstr ""
 msgid "Save As..."
 msgstr ""
 
+msgid "Replace from Clipboard"
+msgstr ""
+
+msgid "Clear Annotations"
+msgstr ""
+
+msgid "Rotate Clockwise"
+msgstr ""
+
+msgid "Rotate Counterclockwise"
+msgstr ""
+
+msgid "Flip Horizontal"
+msgstr ""
+
+msgid "Flip Vertical"
+msgstr ""
+
+msgid "Grayscale"
+msgstr ""
+
+msgid "Invert Colors"
+msgstr ""
+
 msgid "Click-through"
 msgstr ""
 

@@ -132,6 +132,30 @@ msgstr "复制图像"
 msgid "Save As..."
 msgstr "另存为…"
 
+msgid "Replace from Clipboard"
+msgstr "从剪贴板替换"
+
+msgid "Clear Annotations"
+msgstr "清除标注"
+
+msgid "Rotate Clockwise"
+msgstr "顺时针旋转 90°"
+
+msgid "Rotate Counterclockwise"
+msgstr "逆时针旋转 90°"
+
+msgid "Flip Horizontal"
+msgstr "水平翻转"
+
+msgid "Flip Vertical"
+msgstr "垂直翻转"
+
+msgid "Grayscale"
+msgstr "灰度显示"
+
+msgid "Invert Colors"
+msgstr "反色显示"
+
 msgid "Click-through"
 msgstr "点击穿透"
 
