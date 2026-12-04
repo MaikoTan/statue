@@ -58,6 +58,9 @@ private:
     Cairo::RefPtr<Cairo::ImageSurface> ensure_surface();
     Cairo::RefPtr<Cairo::ImageSurface> export_annotated_surface();
     void bake_annotations_and_close_toolbar();
+    // 图像变换：1=顺时针旋转90°, 2=逆时针旋转90°, 3=水平翻转, 4=垂直翻转, 5=灰度, 6=反色
+    void transform_image(int op);
+    void replace_from_clipboard();
     void setup_context_menu();
     void save_to_file_dialog(Cairo::RefPtr<Cairo::ImageSurface> custom_surface = {});
     void on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);

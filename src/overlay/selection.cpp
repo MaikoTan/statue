@@ -19,11 +19,16 @@ namespace statue::overlay {
 SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                                  double scale,
                                  Callbacks callbacks,
-                                 std::vector<services::SnapTarget> window_targets)
+                                 std::vector<services::SnapTarget> window_targets,
+                                 std::optional<util::RectI> previous_region)
     : snapshot_(std::move(snapshot))
     , scale_(scale > 0.0 ? scale : 1.0)
-    , callbacks_(std::move(callbacks)) {
+    , callbacks_(std::move(callbacks))
+    , previous_region_(std::move(previous_region)) {
     snap_.set_window_targets(std::move(window_targets));
+    // 首张快照作为会话历史的起点，` ,` / `.` 可在此基础上回退/前进
+    snapshots_.push_back(snapshot_);
+    snapshot_index_ = 0;
     set_decorated(false);
     set_name("statue-selection");
 
@@ -263,7 +268,7 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             int y1 = static_cast<int>(std::lround(drag_start_y_));
             int x2 = static_cast<int>(std::lround(drag_start_x_ + offset_x));
             int y2 = static_cast<int>(std::lround(drag_start_y_ + offset_y));
-            if (!shift_held_) {
+            if (snap_enabled_ && !shift_held_) {
                 const auto snapped = snap_.snap_point(x2, y2, 10);
                 x2 = snapped.x;
                 y2 = snapped.y;
@@ -403,7 +408,17 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
     click->signal_released().connect([this, click_raw = click.get()](int n_press, double x, double y) {
         const guint btn = click_raw->get_current_button();
         if (btn == GDK_BUTTON_SECONDARY) {
-            cancel_selection();
+            // Snipaste 风格：已有选区时重置选区，否则中止截图
+            if (!selection_.is_empty()) {
+                selection_ = util::RectI{};
+                toolbar_visible_ = false;
+                toolbar_->set_visible(false);
+                drag_mode_ = DragMode::None;
+                hover_snap_.reset();
+                area_.queue_draw();
+            } else {
+                cancel_selection();
+            }
         } else if (btn == GDK_BUTTON_PRIMARY && n_press == 2 &&
                    !toolbar_->active_tool().has_value() && !selection_.is_empty() &&
                    point_in_selection(x, y)) {
@@ -418,10 +433,10 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
         cursor_x_ = x;
         cursor_y_ = y;
         has_cursor_ = true;
-        if (drag_mode_ == DragMode::None && selection_.is_empty() && !shift_held_) {
+        if (snap_enabled_ && drag_mode_ == DragMode::None && selection_.is_empty() && !shift_held_) {
             hover_snap_ = snap_.hit_test(
                 snapshot_, scale_, static_cast<int>(std::lround(x)), static_cast<int>(std::lround(y)));
-        } else if (shift_held_) {
+        } else if (!snap_enabled_ || shift_held_) {
             hover_snap_.reset();
         }
         update_cursor_shape(x, y);
@@ -435,6 +450,15 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
         [this](guint keyval, guint, Gdk::ModifierType state) -> bool {
             if (active_text_entry_) {
                 return false;
+            }
+            // Tab：切换窗口/元素检测吸附
+            if (keyval == GDK_KEY_Tab) {
+                snap_enabled_ = !snap_enabled_;
+                if (!snap_enabled_) {
+                    hover_snap_.reset();
+                }
+                area_.queue_draw();
+                return true;
             }
             if (keyval == GDK_KEY_Shift_L || keyval == GDK_KEY_Shift_R) {
                 shift_held_ = true;
@@ -467,6 +491,184 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                 (state & Gdk::ModifierType::CONTROL_MASK) == Gdk::ModifierType::CONTROL_MASK;
             const bool shift =
                 (state & Gdk::ModifierType::SHIFT_MASK) == Gdk::ModifierType::SHIFT_MASK;
+            const bool alt =
+                (state & Gdk::ModifierType::ALT_MASK) == Gdk::ModifierType::ALT_MASK;
+
+            // WASD 精细定位：未选中元素时移动光标/选区，元素模式下平移选中元素
+            const auto command_modifiers = Gdk::ModifierType::CONTROL_MASK |
+                Gdk::ModifierType::ALT_MASK | Gdk::ModifierType::SUPER_MASK |
+                Gdk::ModifierType::META_MASK | Gdk::ModifierType::HYPER_MASK;
+            const bool plain = (state & command_modifiers) == Gdk::ModifierType{};
+            double nudge_x = 0.0;
+            double nudge_y = 0.0;
+            if (keyval == GDK_KEY_w || keyval == GDK_KEY_W) {
+                nudge_y = -1.0;
+            } else if (keyval == GDK_KEY_s || keyval == GDK_KEY_S) {
+                nudge_y = 1.0;
+            } else if (keyval == GDK_KEY_a || keyval == GDK_KEY_A) {
+                nudge_x = -1.0;
+            } else if (keyval == GDK_KEY_d || keyval == GDK_KEY_D) {
+                nudge_x = 1.0;
+            }
+            if (plain && drag_mode_ == DragMode::None && (nudge_x != 0.0 || nudge_y != 0.0)) {
+                // 步进：1px，Shift 加速到 10px
+                const double step = shift ? 10.0 : 1.0;
+                nudge_x *= step;
+                nudge_y *= step;
+
+                if (toolbar_->element_mode() && gizmo_.has_selection() &&
+                    gizmo_.selected_index().has_value()) {
+                    // 平移选中元素（命令坐标 = 物理像素）
+                    const auto idx = *gizmo_.selected_index();
+                    if (idx < commands_.size()) {
+                        gizmo_.begin(commands_, cmd_cursor_, commands_[idx].start);
+                        gizmo_.update(model::Point2D{commands_[idx].start.x + nudge_x,
+                                                    commands_[idx].start.y + nudge_y},
+                                      commands_);
+                        gizmo_.end(commands_);
+                    }
+                } else if (!selection_.is_empty()) {
+                    // 微调选区在冻结快照中的位置（光标跟随，方便继续框选/绘制）
+                    selection_.x = std::clamp(selection_.x + static_cast<int>(nudge_x), 0,
+                                              std::max(0, area_.get_width() - selection_.width));
+                    selection_.y = std::clamp(selection_.y + static_cast<int>(nudge_y), 0,
+                                              std::max(0, area_.get_height() - selection_.height));
+                    cursor_x_ = selection_.x + selection_.width * 0.5;
+                    cursor_y_ = selection_.y + selection_.height * 0.5;
+                    has_cursor_ = true;
+                    update_toolbar_position();
+                } else {
+                    // 尚未建立选区：移动准星光标
+                    cursor_x_ = std::clamp(cursor_x_ + nudge_x, 0.0,
+                                          static_cast<double>(area_.get_width()));
+                    cursor_y_ = std::clamp(cursor_y_ + nudge_y, 0.0,
+                                          static_cast<double>(area_.get_height()));
+                    has_cursor_ = true;
+                }
+                area_.queue_draw();
+                return true;
+            }
+
+            // 方向键：平移选区/光标；Ctrl+方向 扩大对应边界，Shift+方向 缩小对应边界
+            int adx = 0;
+            int ady = 0;
+            if (keyval == GDK_KEY_Left) {
+                adx = -1;
+            } else if (keyval == GDK_KEY_Right) {
+                adx = 1;
+            } else if (keyval == GDK_KEY_Up) {
+                ady = -1;
+            } else if (keyval == GDK_KEY_Down) {
+                ady = 1;
+            }
+            if ((adx != 0 || ady != 0) && !alt) {
+                if (drag_mode_ != DragMode::None) {
+                    return true;
+                }
+                const int sw = area_.get_width();
+                const int sh = area_.get_height();
+                if (!selection_.is_empty()) {
+                    if (ctrl && !shift) {
+                        // 扩大对应边界 1px
+                        if (adx == -1) {
+                            selection_.x -= 1;
+                            selection_.width += 1;
+                        } else if (adx == 1) {
+                            selection_.width += 1;
+                        }
+                        if (ady == -1) {
+                            selection_.y -= 1;
+                            selection_.height += 1;
+                        } else if (ady == 1) {
+                            selection_.height += 1;
+                        }
+                        selection_ = selection_.clamped(sw, sh);
+                    } else if (shift && !ctrl) {
+                        // 缩小对应边界 1px
+                        if (adx == -1) {
+                            selection_.x += 1;
+                            selection_.width -= 1;
+                        } else if (adx == 1) {
+                            selection_.width -= 1;
+                        }
+                        if (ady == -1) {
+                            selection_.y += 1;
+                            selection_.height -= 1;
+                        } else if (ady == 1) {
+                            selection_.height -= 1;
+                        }
+                        if (selection_.width <= 0 || selection_.height <= 0) {
+                            selection_ = util::RectI{};
+                        }
+                    } else if (!ctrl && !shift) {
+                        selection_.x = std::clamp(selection_.x + adx, 0,
+                                                  std::max(0, sw - selection_.width));
+                        selection_.y = std::clamp(selection_.y + ady, 0,
+                                                  std::max(0, sh - selection_.height));
+                    }
+                    if (!selection_.is_empty()) {
+                        cursor_x_ = selection_.x + selection_.width * 0.5;
+                        cursor_y_ = selection_.y + selection_.height * 0.5;
+                        has_cursor_ = true;
+                        update_toolbar_position();
+                    }
+                } else if (!ctrl && !shift) {
+                    cursor_x_ = std::clamp(cursor_x_ + adx, 0.0, static_cast<double>(sw));
+                    cursor_y_ = std::clamp(cursor_y_ + ady, 0.0, static_cast<double>(sh));
+                    has_cursor_ = true;
+                }
+                area_.queue_draw();
+                return true;
+            }
+
+            // R：恢复上一次成功截图时的区域
+            if (plain && drag_mode_ == DragMode::None && (keyval == GDK_KEY_r || keyval == GDK_KEY_R)) {
+                if (previous_region_ && !previous_region_->is_empty()) {
+                    selection_ =
+                        previous_region_->clamped(area_.get_width(), area_.get_height());
+                    if (!selection_.is_empty()) {
+                        toolbar_visible_ = true;
+                        toolbar_->set_visible(true);
+                        update_toolbar_position();
+                        area_.queue_draw();
+                    }
+                }
+                return true;
+            }
+
+            // Ctrl+A：截图区域设为全屏
+            if (ctrl && (keyval == GDK_KEY_a || keyval == GDK_KEY_A)) {
+                const int sw = area_.get_width();
+                const int sh = area_.get_height();
+                if (sw > 0 && sh > 0) {
+                    selection_ = util::RectI{0, 0, sw, sh};
+                    toolbar_visible_ = true;
+                    toolbar_->set_visible(true);
+                    update_toolbar_position();
+                    area_.queue_draw();
+                }
+                return true;
+            }
+
+            // 空格：显示/隐藏标注工具条
+            if (keyval == GDK_KEY_space && !ctrl && !alt) {
+                if (!selection_.is_empty()) {
+                    toolbar_visible_ = !toolbar_visible_;
+                    toolbar_->set_visible(toolbar_visible_);
+                    if (toolbar_visible_) {
+                        update_toolbar_position();
+                    }
+                    area_.queue_draw();
+                }
+                return true;
+            }
+
+            // Snipaste 风格：`,` 上一张历史截图，`.` 下一张
+            if (plain && drag_mode_ == DragMode::None &&
+                (keyval == GDK_KEY_period || keyval == GDK_KEY_comma)) {
+                switch_snapshot(keyval == GDK_KEY_period ? 1 : -1);
+                return true;
+            }
 
             if (ctrl && (keyval == GDK_KEY_z || keyval == GDK_KEY_Z)) {
                 if (gizmo_.undo_edit(commands_)) {
@@ -474,9 +676,11 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                     return true;
                 }
                 if (shift) {
-                    if (cmd_cursor_ < commands_.size()) {
-                        ++cmd_cursor_;
-                    }
+                    // Ctrl+Shift+Z：移除所有标注（不可恢复）
+                    commands_.clear();
+                    cmd_cursor_ = 0;
+                    preview_cmd_.reset();
+                    gizmo_.clear_selection();
                 } else {
                     if (cmd_cursor_ > 0) {
                         --cmd_cursor_;
@@ -509,6 +713,13 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             if (ctrl && (keyval == GDK_KEY_s || keyval == GDK_KEY_S)) {
                 if (!selection_.is_empty()) {
                     finish_with(callbacks_.on_save);
+                    return true;
+                }
+            }
+            // Ctrl+T：直接将截图贴到屏幕
+            if (ctrl && (keyval == GDK_KEY_t || keyval == GDK_KEY_T)) {
+                if (!selection_.is_empty()) {
+                    finish_with(callbacks_.on_pin);
                     return true;
                 }
             }
@@ -845,6 +1056,7 @@ void SelectionWindow::finish_with(
     }
     const auto phys = util::logical_rect_to_physical(selection_, scale_);
     auto result = export_selection_surface();
+    const bool exported = static_cast<bool>(result);
     if (result && cb) {
         try {
             cb(std::move(result), phys);
@@ -853,15 +1065,71 @@ void SelectionWindow::finish_with(
         }
     }
     if (close_window) {
+        if (exported && callbacks_.on_snapshot_confirmed) {
+            callbacks_.on_snapshot_confirmed(snapshot_);
+        }
+        if (exported && callbacks_.on_region_confirmed) {
+            callbacks_.on_region_confirmed(selection_);
+        }
         snapshot_.reset();
+        snapshots_.clear();
         close();
     }
+}
+
+void SelectionWindow::load_history(
+    const std::vector<Cairo::RefPtr<Cairo::ImageSurface>>& history) {
+    if (history.empty()) {
+        return;
+    }
+    // 构造时 snapshots_ = [本窗口当前快照]，需把旧快照按时间正序插到它前面，
+    // 使下标越大越新：末尾始终是当前快照。
+    auto position = snapshots_.begin();
+    for (const auto& frame : history) {
+        if (frame && frame->get_width() == snapshot_->get_width() &&
+            frame->get_height() == snapshot_->get_height()) {
+            position = snapshots_.insert(position, frame) + 1;
+        }
+    }
+    snapshot_index_ = snapshots_.size() - 1;
+}
+
+void SelectionWindow::switch_snapshot(int dir) {
+    if (snapshots_.size() < 2 || dir == 0) {
+        return;
+    }
+    const std::size_t next =
+        static_cast<std::size_t>(std::clamp(static_cast<long long>(snapshot_index_) + dir,
+                                           0LL, static_cast<long long>(snapshots_.size() - 1)));
+    if (next == snapshot_index_) {
+        return;  // 已到边界
+    }
+    snapshot_index_ = next;
+    snapshot_ = snapshots_[snapshot_index_];
+
+    // 换图后重置标注与选区：旧选区/命令的坐标相对于旧快照，没有意义
+    cancel_text_input();
+    commands_.clear();
+    cmd_cursor_ = 0;
+    preview_cmd_.reset();
+    gizmo_ = ElementGizmo{};
+    snap_.set_window_targets({});
+    guide_x_.reset();
+    guide_y_.reset();
+    update_undo_redo_state();
+    selection_ = util::RectI{0, 0, 0, 0};
+    toolbar_visible_ = false;
+    toolbar_->set_visible(false);
+    drag_mode_ = DragMode::None;
+    hover_snap_.reset();
+    area_.queue_draw();
 }
 
 void SelectionWindow::cancel_selection() {
     cancel_text_input();
     auto cancel_cb = callbacks_.on_cancel;
     snapshot_.reset();
+    snapshots_.clear();
     close();
     if (cancel_cb) {
         cancel_cb();

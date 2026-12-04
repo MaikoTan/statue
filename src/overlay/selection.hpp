@@ -28,14 +28,21 @@ public:
         std::function<void(Cairo::RefPtr<Cairo::ImageSurface> result, util::RectI phys_rect)> on_pin;
         std::function<void(Cairo::RefPtr<Cairo::ImageSurface> result, util::RectI phys_rect)> on_ocr;
         std::function<void()> on_cancel;
+        std::function<void(const Cairo::RefPtr<Cairo::ImageSurface>&)> on_snapshot_confirmed;
+        // 成功截图后回传逻辑坐标选区，供 R 键恢复上一次区域使用
+        std::function<void(util::RectI)> on_region_confirmed;
     };
 
     SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                     double scale,
                     Callbacks callbacks,
-                    std::vector<services::SnapTarget> window_targets = {});
+                    std::vector<services::SnapTarget> window_targets = {},
+                    std::optional<util::RectI> previous_region = std::nullopt);
+
+    void load_history(const std::vector<Cairo::RefPtr<Cairo::ImageSurface>>& history);
 
 private:
+    void switch_snapshot(int dir);
     enum class DragMode {
         None,
         Creating,
@@ -98,11 +105,17 @@ private:
     std::optional<model::DrawCommand> preview_cmd_;
     ElementGizmo gizmo_;
 
+    // 历史全屏快照（`,` / `.` 在会话内回退/前进截图，避免因选区不理想而重新截图）
+    std::vector<Cairo::RefPtr<Cairo::ImageSurface>> snapshots_;
+    std::size_t snapshot_index_ = 0;
+
     // 吸附状态
     services::SnapService snap_;
     std::optional<services::SnapTarget> hover_snap_;
     std::optional<int> guide_x_;
     std::optional<int> guide_y_;
+    bool snap_enabled_ = true;  // Tab 切换窗口/元素检测
+    std::optional<util::RectI> previous_region_;  // R 键恢复的上一次成功选区
 };
 
 }  // namespace statue::overlay

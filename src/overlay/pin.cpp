@@ -21,8 +21,99 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace statue::overlay {
+
+namespace {
+
+using SurfaceRef = Cairo::RefPtr<Cairo::ImageSurface>;
+
+// 旋转 90°：clockwise=true 顺时针，否则逆时针；宽高互换
+SurfaceRef rotate_surface_90(const SurfaceRef& src, bool clockwise) {
+    src->flush();
+    const int w = src->get_width();
+    const int h = src->get_height();
+    const int ow = h;
+    const int oh = w;
+    auto dst = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, ow, oh);
+    const auto* s = src->get_data();
+    const int ss = src->get_stride();
+    auto* d = dst->get_data();
+    const int ds = dst->get_stride();
+    for (int y = 0; y < oh; ++y) {
+        for (int x = 0; x < ow; ++x) {
+            const int sx = clockwise ? y : (w - 1 - y);
+            const int sy = clockwise ? (h - 1 - x) : x;
+            std::memcpy(d + static_cast<std::size_t>(y) * ds + x * 4,
+                        s + static_cast<std::size_t>(sy) * ss + sx * 4, 4);
+        }
+    }
+    dst->mark_dirty();
+    return dst;
+}
+
+// 翻转：horizontal=true 水平翻转，否则垂直翻转
+SurfaceRef flip_surface(const SurfaceRef& src, bool horizontal) {
+    src->flush();
+    const int w = src->get_width();
+    const int h = src->get_height();
+    auto dst = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, w, h);
+    const auto* s = src->get_data();
+    const int ss = src->get_stride();
+    auto* d = dst->get_data();
+    const int ds = dst->get_stride();
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int sx = horizontal ? (w - 1 - x) : x;
+            const int sy = horizontal ? y : (h - 1 - y);
+            std::memcpy(d + static_cast<std::size_t>(y) * ds + x * 4,
+                        s + static_cast<std::size_t>(sy) * ss + sx * 4, 4);
+        }
+    }
+    dst->mark_dirty();
+    return dst;
+}
+
+// 灰度 / 反色（ARGB32 小端字节序 BGRA；不透明图像下逐通道处理即可）
+SurfaceRef map_pixels(const SurfaceRef& src, bool grayscale, bool invert) {
+    src->flush();
+    const int w = src->get_width();
+    const int h = src->get_height();
+    auto dst = Cairo::ImageSurface::create(Cairo::Surface::Format::ARGB32, w, h);
+    const auto* s = src->get_data();
+    const int ss = src->get_stride();
+    auto* d = dst->get_data();
+    const int ds = dst->get_stride();
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const std::size_t off_s = static_cast<std::size_t>(y) * ss + x * 4;
+            const std::size_t off_d = static_cast<std::size_t>(y) * ds + x * 4;
+            std::uint8_t b = s[off_s + 0];
+            std::uint8_t g = s[off_s + 1];
+            std::uint8_t r = s[off_s + 2];
+            const std::uint8_t a = s[off_s + 3];
+            if (grayscale) {
+                const auto v = static_cast<std::uint8_t>(
+                    std::lround(0.299 * r + 0.587 * g + 0.114 * b));
+                r = g = b = v;
+            }
+            if (invert) {
+                r = static_cast<std::uint8_t>(255 - r);
+                g = static_cast<std::uint8_t>(255 - g);
+                b = static_cast<std::uint8_t>(255 - b);
+            }
+            d[off_d + 0] = b;
+            d[off_d + 1] = g;
+            d[off_d + 2] = r;
+            d[off_d + 3] = a;
+        }
+    }
+    dst->mark_dirty();
+    return dst;
+}
+
+}  // namespace
 
 PinWindow::PinWindow(std::uint64_t id,
                      std::vector<std::uint8_t> png_bytes,
@@ -422,7 +513,91 @@ PinWindow::PinWindow(std::uint64_t id,
             const bool shift =
                 (state & Gdk::ModifierType::SHIFT_MASK) == Gdk::ModifierType::SHIFT_MASK;
 
+            // WASD 精细定位：元素模式下平移选中标注，否则微调贴图位置
+            const auto command_modifiers = Gdk::ModifierType::CONTROL_MASK |
+                Gdk::ModifierType::ALT_MASK | Gdk::ModifierType::SUPER_MASK |
+                Gdk::ModifierType::META_MASK | Gdk::ModifierType::HYPER_MASK;
+            const bool plain = (state & command_modifiers) == Gdk::ModifierType{};
+            double nudge_x = 0.0;
+            double nudge_y = 0.0;
+            if (keyval == GDK_KEY_w || keyval == GDK_KEY_W) {
+                nudge_y = -1.0;
+            } else if (keyval == GDK_KEY_s || keyval == GDK_KEY_S) {
+                nudge_y = 1.0;
+            } else if (keyval == GDK_KEY_a || keyval == GDK_KEY_A) {
+                nudge_x = -1.0;
+            } else if (keyval == GDK_KEY_d || keyval == GDK_KEY_D) {
+                nudge_x = 1.0;
+            }
+            if (plain && !drawing_ && !gizmo_.dragging() && (nudge_x != 0.0 || nudge_y != 0.0)) {
+                const double step = shift ? 10.0 : 1.0;
+                if (annotating_ && toolbar_->element_mode() && gizmo_.has_selection() &&
+                    gizmo_.selected_index().has_value()) {
+                    // 平移选中标注元素（命令坐标 = 图像像素）
+                    const auto idx = *gizmo_.selected_index();
+                    if (idx < commands_.size()) {
+                        gizmo_.begin(commands_, cmd_cursor_, commands_[idx].start);
+                        gizmo_.update(model::Point2D{commands_[idx].start.x + nudge_x * step,
+                                                     commands_[idx].start.y + nudge_y * step},
+                                      commands_);
+                        gizmo_.end(commands_);
+                    }
+                } else {
+                    // 微调贴图在屏幕上的位置
+                    pos_x_ += static_cast<int>(nudge_x * step);
+                    pos_y_ += static_cast<int>(nudge_y * step);
+                    pos_x_d_ = static_cast<double>(pos_x_);
+                    pos_y_d_ = static_cast<double>(pos_y_);
+                    set_overlay_margins(*this, pos_x_, pos_y_);
+                }
+                area_.queue_draw();
+                return true;
+            }
+
+            // 数字 1-6：图像变换（旋转/翻转/灰度/反色），仅非标注态
+            if (!annotating_ && plain && !shift && keyval >= GDK_KEY_1 && keyval <= GDK_KEY_6) {
+                transform_image(static_cast<int>(keyval - GDK_KEY_0));
+                return true;
+            }
+            // 空格：显示/隐藏标注工具条
+            if (keyval == GDK_KEY_space && !ctrl) {
+                set_annotating(!annotating_);
+                return true;
+            }
+            // 方向键：非编辑态微调贴图位置 1px
+            if (plain && !annotating_ && !drawing_ && !gizmo_.dragging()) {
+                int adx = 0;
+                int ady = 0;
+                if (keyval == GDK_KEY_Left) {
+                    adx = -1;
+                } else if (keyval == GDK_KEY_Right) {
+                    adx = 1;
+                } else if (keyval == GDK_KEY_Up) {
+                    ady = -1;
+                } else if (keyval == GDK_KEY_Down) {
+                    ady = 1;
+                }
+                if (adx != 0 || ady != 0) {
+                    pos_x_ += adx;
+                    pos_y_ += ady;
+                    pos_x_d_ = static_cast<double>(pos_x_);
+                    pos_y_d_ = static_cast<double>(pos_y_);
+                    set_overlay_margins(*this, pos_x_, pos_y_);
+                    area_.queue_draw();
+                    return true;
+                }
+            }
+
             if (keyval == GDK_KEY_Escape) {
+                if (shift) {
+                    // Shift+Esc：直接销毁贴图
+                    if (manager_) {
+                        manager_->remove_pin(id_);
+                    } else {
+                        close();
+                    }
+                    return true;
+                }
                 if (annotating_ && toolbar_->element_mode() && gizmo_.has_selection()) {
                     gizmo_.clear_selection();
                     area_.queue_draw();
@@ -458,12 +633,13 @@ PinWindow::PinWindow(std::uint64_t id,
                     return true;
                 }
                 if (shift) {
+                    // Ctrl+Shift+Z：移除所有标注（不可恢复）
+                    commands_.clear();
+                    cmd_cursor_ = 0;
+                    gizmo_.clear_selection();
+                } else {
                     if (cmd_cursor_ < commands_.size()) {
                         ++cmd_cursor_;
-                    }
-                } else {
-                    if (cmd_cursor_ > 0) {
-                        --cmd_cursor_;
                     }
                 }
                 update_undo_redo_state();
@@ -506,6 +682,33 @@ PinWindow::PinWindow(std::uint64_t id,
                     }
                     services::copy_png_to_clipboard(png_bytes_);
                 }
+                return true;
+            }
+            // Ctrl+W / Ctrl+S：关闭 / 保存贴图
+            if (ctrl && (keyval == GDK_KEY_w || keyval == GDK_KEY_W)) {
+                if (annotating_) {
+                    bake_annotations_and_close_toolbar();
+                }
+                if (manager_) {
+                    manager_->remove_pin(id_);
+                } else {
+                    close();
+                }
+                return true;
+            }
+            if (ctrl && (keyval == GDK_KEY_s || keyval == GDK_KEY_S)) {
+                if (annotating_) {
+                    bake_annotations_and_close_toolbar();
+                }
+                save_to_file_dialog();
+                return true;
+            }
+            // Ctrl+V：以剪贴板内容替换贴图
+            if (ctrl && (keyval == GDK_KEY_v || keyval == GDK_KEY_V)) {
+                if (annotating_) {
+                    cancel_text_input();
+                }
+                replace_from_clipboard();
                 return true;
             }
             if (keyval == GDK_KEY_p || keyval == GDK_KEY_P) {
@@ -744,6 +947,54 @@ void PinWindow::save_to_file_dialog(Cairo::RefPtr<Cairo::ImageSurface> custom_su
             // 用户取消保存对话框时忽略
         }
     });
+}
+
+void PinWindow::transform_image(int op) {
+    // 变换前先把标注烘焙进图像并退出标注态，避免命令坐标与旋转后的坐标系错位
+    if (annotating_) {
+        bake_annotations_and_close_toolbar();
+    }
+    auto src = ensure_surface();
+    if (!src) {
+        return;
+    }
+    switch (op) {
+        case 1:
+            replace_surface(rotate_surface_90(src, true));
+            break;
+        case 2:
+            replace_surface(rotate_surface_90(src, false));
+            break;
+        case 3:
+            replace_surface(flip_surface(src, true));
+            break;
+        case 4:
+            replace_surface(flip_surface(src, false));
+            break;
+        case 5:
+            replace_surface(map_pixels(src, true, false));
+            break;
+        case 6:
+            replace_surface(map_pixels(src, false, true));
+            break;
+        default:
+            break;
+    }
+}
+
+void PinWindow::replace_from_clipboard() {
+    auto png = services::read_png_from_clipboard();
+    if (!png.has_value()) {
+        return;
+    }
+    auto surf = services::decode_png_to_surface(*png);
+    if (!surf) {
+        return;
+    }
+    if (annotating_) {
+        bake_annotations_and_close_toolbar();
+    }
+    replace_surface(std::move(surf), std::move(*png));
 }
 
 void PinWindow::replace_surface(Cairo::RefPtr<Cairo::ImageSurface> surface,

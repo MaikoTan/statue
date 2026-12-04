@@ -240,7 +240,9 @@ void start_capture_flow(Gtk::Application& app,
                         std::optional<std::string> output_path,
                         bool quick_mode,
                         bool ocr_only,
-                        int* exit_code = nullptr) {
+                        int* exit_code = nullptr,
+                        std::vector<Cairo::RefPtr<Cairo::ImageSurface>>* history = nullptr,
+                        std::optional<statue::util::RectI>* last_region = nullptr) {
     // 在截图前查询 KWin 当前可见窗口列表（按 Z 轴从顶到底排序）
     auto window_targets = statue::services::query_kwin_window_targets();
 
@@ -315,8 +317,43 @@ void start_capture_flow(Gtk::Application& app,
         run_ocr(std::move(exported));
     };
 
+    if (history) {
+        cb.on_snapshot_confirmed = [history](const auto& snapshot) {            constexpr std::size_t budget = 64ULL * 1024 * 1024;
+            const auto bytes = [](const auto& image) {
+                return static_cast<std::size_t>(image->get_stride()) * image->get_height();
+            };
+            if (bytes(snapshot) > budget ||
+                (!history->empty() && history->back() == snapshot)) {
+                return;
+            }
+            history->push_back(snapshot);
+            std::size_t total = 0;
+            for (const auto& image : *history) {
+                total += bytes(image);
+            }
+            while (total > budget || history->size() > 8) {
+                total -= bytes(history->front());
+                history->erase(history->begin());
+            }
+        };
+    }
+    if (last_region) {
+        cb.on_region_confirmed = [last_region](statue::util::RectI rect) {
+            if (!rect.is_empty()) {
+                *last_region = rect;
+            }
+        };
+    }
+    std::optional<statue::util::RectI> previous_region;
+    if (last_region) {
+        previous_region = *last_region;
+    }
     auto* win = Gtk::make_managed<statue::overlay::SelectionWindow>(
-        std::move(surface), scale, std::move(cb), std::move(window_targets));
+        std::move(surface), scale, std::move(cb), std::move(window_targets),
+        std::move(previous_region));
+    if (history) {
+        win->load_history(*history);
+    }
     app.add_window(*win);
     win->present();
 }
@@ -325,6 +362,10 @@ int run_daemon(char* argv[]) {
     auto app = Gtk::Application::create("org.statue.Daemon");
     statue::overlay::PinManager pin_manager;
     statue::services::MemoryStack memory;
+    // 会话级历史全屏快照：跨截图窗口保留，供 `,` / `.` 回退重选
+    std::vector<Cairo::RefPtr<Cairo::ImageSurface>> capture_history;
+    // 会话级最近一次成功截图区域（逻辑坐标），供 R 键恢复
+    std::optional<statue::util::RectI> last_region;
     std::unique_ptr<statue::app::DaemonDbusService> dbus_svc;
 
     app->signal_activate().connect([&]() {
@@ -332,10 +373,12 @@ int run_daemon(char* argv[]) {
         wire_pin_callbacks(*app, pin_manager);
         statue::app::DaemonHandlers handlers;
         handlers.on_capture = [&]() {
-            start_capture_flow(*app, pin_manager, memory, std::nullopt, false, false);
+            start_capture_flow(*app, pin_manager, memory, std::nullopt, false, false, nullptr,
+                               &capture_history, &last_region);
         };
         handlers.on_ocr_capture = [&]() {
-            start_capture_flow(*app, pin_manager, memory, std::nullopt, false, true);
+            start_capture_flow(*app, pin_manager, memory, std::nullopt, false, true, nullptr,
+                               &capture_history, &last_region);
         };
         handlers.on_pin_clipboard = [&]() {
             auto png = statue::services::read_png_from_clipboard();
