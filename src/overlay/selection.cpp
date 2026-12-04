@@ -273,6 +273,19 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             return;
         }
 
+        if (!selection_.is_empty()) {
+            // 点在选区内：拖动选区；命中控制点则单独处理（命中控制点时上面的分支已提前返回）
+            if (hit_handle(x, y) >= 0) {
+                drag_mode_ = DragMode::Resizing;
+                active_handle_ = hit_handle(x, y);
+                drag_orig_selection_ = selection_;
+                return;
+            }
+            drag_mode_ = DragMode::MovingSelection;
+            drag_orig_selection_ = selection_;
+            return;
+        }
+
         cancel_text_input();
         commands_.clear();
         cmd_cursor_ = 0;
