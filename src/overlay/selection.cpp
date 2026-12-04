@@ -13,8 +13,42 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <utility>
 
 namespace statue::overlay {
+
+namespace {
+
+// 点到矩形的最近边距离：返回 (距离, 边索引)，边索引 0=上, 1=右, 2=下, 3=左
+// 点在矩形外部时，只比较到各边的外部距离，取最小者作为推定的调整目标边
+[[nodiscard]] std::pair<int, int> nearest_edge_outside(const util::RectI& r,
+                                                      double px, double py) noexcept {
+    const int left = r.x;
+    const int top = r.y;
+    const int right = r.x + r.width;
+    const int bottom = r.y + r.height;
+    struct Candidate {
+        int dist;
+        int edge;
+    };
+    // dist 使用到该边所在直线的垂直/水平外部距离
+    std::array<Candidate, 4> candidates{{
+        {static_cast<int>(std::llround(std::abs(py - top))), 0},    // 上
+        {static_cast<int>(std::llround(std::abs(px - right))), 1},  // 右
+        {static_cast<int>(std::llround(std::abs(py - bottom))), 2}, // 下
+        {static_cast<int>(std::llround(std::abs(px - left))), 3},   // 左
+    }};
+    const Candidate* best = &candidates[0];
+    for (const auto& c : candidates) {
+        if (c.dist < best->dist) {
+            best = &c;
+        }
+    }
+    return {best->dist, best->edge};
+}
+
+}  // namespace
 
 SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                                  double scale,
@@ -419,6 +453,49 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             } else {
                 cancel_selection();
             }
+        } else if (btn == GDK_BUTTON_PRIMARY && n_press == 1 && !selection_.is_empty() &&
+                   !point_in_selection(x, y) && hit_handle(x, y) < 0 &&
+                   !toolbar_->active_tool().has_value()) {
+            // 区域外单击：推定用户想调整最近的一条边到鼠标所在位置（可叠加吸附）
+            const auto [dist, edge] = nearest_edge_outside(selection_, x, y);
+            static_cast<void>(dist);
+            int cx = static_cast<int>(std::lround(x));
+            int cy = static_cast<int>(std::lround(y));
+            if (snap_enabled_ && snapshot_) {
+                const auto snapped = snap_.snap_point(cx, cy, 10);
+                cx = snapped.x;
+                cy = snapped.y;
+            }
+            cx = std::clamp(cx, 0, area_.get_width());
+            cy = std::clamp(cy, 0, area_.get_height());
+            int left = selection_.x;
+            int top = selection_.y;
+            int right = selection_.x + selection_.width;
+            int bottom = selection_.y + selection_.height;
+            if (edge == 0) {
+                top = cy;
+            } else if (edge == 1) {
+                right = cx;
+            } else if (edge == 2) {
+                bottom = cy;
+            } else {
+                left = cx;
+            }
+            selection_ = util::RectI::from_points(left, top, right, bottom).clamped(
+                area_.get_width(), area_.get_height());
+            if (selection_.is_empty()) {
+                selection_ = util::RectI{};
+                toolbar_visible_ = false;
+                toolbar_->set_visible(false);
+            } else {
+                toolbar_visible_ = true;
+                toolbar_->set_visible(true);
+                update_toolbar_position();
+                cursor_x_ = selection_.x + selection_.width * 0.5;
+                cursor_y_ = selection_.y + selection_.height * 0.5;
+                has_cursor_ = true;
+            }
+            area_.queue_draw();
         } else if (btn == GDK_BUTTON_PRIMARY && n_press == 2 &&
                    !toolbar_->active_tool().has_value() && !selection_.is_empty() &&
                    point_in_selection(x, y)) {
