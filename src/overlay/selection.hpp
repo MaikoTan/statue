@@ -14,9 +14,18 @@
 
 #include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace statue::overlay {
+
+// F5 刷新返回的新快照（含可选带鼠标指针版本与缩放/窗口吸附目标）
+struct SelectionRefresh {
+    Cairo::RefPtr<Cairo::ImageSurface> surface;
+    Cairo::RefPtr<Cairo::ImageSurface> cursor_surface;
+    double scale = 1.0;
+    std::vector<services::SnapTarget> window_targets;
+};
 
 // 冻结快照上的 Snipaste 一体化框选与就地编辑 overlay
 // 支持：KWin 窗口吸附、图像边缘吸附、拖拽移动/缩放选区、选区外图标化浮动工具栏与属性栏、就地矢量标注
@@ -31,13 +40,16 @@ public:
         std::function<void(const Cairo::RefPtr<Cairo::ImageSurface>&)> on_snapshot_confirmed;
         // 成功截图后回传逻辑坐标选区，供 R 键恢复上一次区域使用
         std::function<void(util::RectI)> on_region_confirmed;
+        // F5：重新捕获整屏快照
+        std::function<std::optional<SelectionRefresh>()> on_refresh;
     };
 
     SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                     double scale,
                     Callbacks callbacks,
                     std::vector<services::SnapTarget> window_targets = {},
-                    std::optional<util::RectI> previous_region = std::nullopt);
+                    std::optional<util::RectI> previous_region = std::nullopt,
+                    Cairo::RefPtr<Cairo::ImageSurface> cursor_snapshot = {});
 
     void load_history(const std::vector<Cairo::RefPtr<Cairo::ImageSurface>>& history);
 
@@ -65,6 +77,14 @@ private:
     void cancel_text_input();
 
     void on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);
+    // 放大镜与取色（Alt 按住显示，Shift 切换 HEX/RGB，C 复制色值）
+    void draw_magnifier(const Cairo::RefPtr<Cairo::Context>& cr, int width, int height);
+    [[nodiscard]] bool sample_cursor_color(double& r, double& g, double& b) const;
+    [[nodiscard]] std::string cursor_color_text() const;
+    // 当前用于显示/导出的底图（`` ` `` 切换是否显示截到的鼠标指针）
+    [[nodiscard]] const Cairo::RefPtr<Cairo::ImageSurface>& display_surface() const;
+    void refresh_snapshot();
+    void apply_refresh(SelectionRefresh refresh);
 
     Cairo::RefPtr<Cairo::ImageSurface> export_selection_surface() const;
     void finish_with(std::function<void(Cairo::RefPtr<Cairo::ImageSurface>, util::RectI)> cb,
@@ -72,6 +92,8 @@ private:
     void cancel_selection();
 
     Cairo::RefPtr<Cairo::ImageSurface> snapshot_;
+    Cairo::RefPtr<Cairo::ImageSurface> cursor_snapshot_;  // 含鼠标指针的版本（可空）
+    bool show_cursor_ = false;
     double scale_ = 1.0;
     Callbacks callbacks_;
 
@@ -102,6 +124,8 @@ private:
     bool has_cursor_ = false;
     bool shift_held_ = false;
     bool eyedropper_active_ = false;
+    bool magnifier_ = false;      // Alt 按住时显示放大镜
+    bool magnifier_rgb_ = false;  // 放大镜色值格式：false=HEX, true=RGB
 
     // 就地编辑命令历史（所有命令坐标均相对于选区左上角物理像素）
     std::vector<model::DrawCommand> commands_;

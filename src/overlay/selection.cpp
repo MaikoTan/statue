@@ -2,6 +2,7 @@
 
 #include "capture/backend.hpp"
 #include "overlay/layer_surface.hpp"
+#include "services/clipboard.hpp"
 #include "util/i18n.hpp"
 
 #include <gdk/gdkkeysyms.h>
@@ -10,6 +11,8 @@
 #include <gtkmm/eventcontrollerscroll.h>
 #include <gtkmm/gestureclick.h>
 #include <gtkmm/gesturedrag.h>
+
+#include <cairomm/pattern.h>
 
 #include <algorithm>
 #include <cmath>
@@ -52,8 +55,10 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                                  double scale,
                                  Callbacks callbacks,
                                  std::vector<services::SnapTarget> window_targets,
-                                 std::optional<util::RectI> previous_region)
+                                 std::optional<util::RectI> previous_region,
+                                 Cairo::RefPtr<Cairo::ImageSurface> cursor_snapshot)
     : snapshot_(std::move(snapshot))
+    , cursor_snapshot_(std::move(cursor_snapshot))
     , scale_(scale > 0.0 ? scale : 1.0)
     , callbacks_(std::move(callbacks))
     , previous_region_(std::move(previous_region)) {
@@ -583,8 +588,41 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             if (keyval == GDK_KEY_Shift_L || keyval == GDK_KEY_Shift_R) {
                 shift_held_ = true;
                 hover_snap_.reset();
+                // 放大镜可见时，Shift 切换色值格式（HEX / RGB）
+                if (magnifier_) {
+                    magnifier_rgb_ = !magnifier_rgb_;
+                }
                 area_.queue_draw();
                 return false;
+            }
+            // Alt 按住显示放大镜
+            if (keyval == GDK_KEY_Alt_L || keyval == GDK_KEY_Alt_R) {
+                magnifier_ = true;
+                area_.queue_draw();
+                return false;
+            }
+            // C：放大镜可见时复制当前色值
+            if ((keyval == GDK_KEY_c || keyval == GDK_KEY_C) && magnifier_ && has_cursor_) {
+                const bool ctrl = (state & Gdk::ModifierType::CONTROL_MASK) ==
+                                  Gdk::ModifierType::CONTROL_MASK;
+                if (!ctrl) {
+                    services::copy_text_to_clipboard(cursor_color_text());
+                    return true;
+                }
+            }
+            // ` / ! / ~：显示或隐藏截到的鼠标指针
+            if (keyval == GDK_KEY_grave || keyval == GDK_KEY_asciitilde ||
+                keyval == GDK_KEY_exclam) {
+                if (cursor_snapshot_) {
+                    show_cursor_ = !show_cursor_;
+                    area_.queue_draw();
+                }
+                return true;
+            }
+            // F5：刷新截图
+            if (keyval == GDK_KEY_F5) {
+                refresh_snapshot();
+                return true;
             }
             if (keyval == GDK_KEY_Escape) {
                 if (toolbar_->element_mode() && gizmo_.has_selection()) {
@@ -860,6 +898,10 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             if (keyval == GDK_KEY_Shift_L || keyval == GDK_KEY_Shift_R) {
                 shift_held_ = false;
             }
+            if (keyval == GDK_KEY_Alt_L || keyval == GDK_KEY_Alt_R) {
+                magnifier_ = false;
+                area_.queue_draw();
+            }
         },
         false);
     add_controller(key);
@@ -1023,7 +1065,7 @@ void SelectionWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width
     // 1. 绘制冻结底图
     cr->save();
     cr->scale(1.0 / scale_, 1.0 / scale_);
-    cr->set_source(snapshot_, 0.0, 0.0);
+    cr->set_source(display_surface(), 0.0, 0.0);
     cr->paint();
     cr->restore();
 
@@ -1160,11 +1202,182 @@ void SelectionWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width
         cr->line_to(width, cursor_y_);
         cr->stroke();
     }
+
+    // 放大镜（Alt 按住）：显示鼠标附近的放大像素与颜色值
+    if (magnifier_ && has_cursor_) {
+        draw_magnifier(cr, width, height);
+    }
+}
+
+const Cairo::RefPtr<Cairo::ImageSurface>& SelectionWindow::display_surface() const {
+    if (show_cursor_ && cursor_snapshot_) {
+        return cursor_snapshot_;
+    }
+    return snapshot_;
+}
+
+bool SelectionWindow::sample_cursor_color(double& r, double& g, double& b) const {
+    if (!snapshot_ || !has_cursor_) {
+        return false;
+    }
+    snapshot_->flush();
+    const int px = std::clamp(static_cast<int>(std::lround(cursor_x_ * scale_)), 0,
+                              snapshot_->get_width() - 1);
+    const int py = std::clamp(static_cast<int>(std::lround(cursor_y_ * scale_)), 0,
+                              snapshot_->get_height() - 1);
+    const std::uint8_t* data = snapshot_->get_data();
+    if (!data) {
+        return false;
+    }
+    const std::uint8_t* p =
+        data + static_cast<std::size_t>(py) * snapshot_->get_stride() + px * 4;
+    // ARGB32 小端内存序为 BGRA
+    b = p[0] / 255.0;
+    g = p[1] / 255.0;
+    r = p[2] / 255.0;
+    return true;
+}
+
+std::string SelectionWindow::cursor_color_text() const {
+    double r = 0.0;
+    double g = 0.0;
+    double b = 0.0;
+    if (!sample_cursor_color(r, g, b)) {
+        return {};
+    }
+    const int ri = static_cast<int>(std::lround(r * 255.0));
+    const int gi = static_cast<int>(std::lround(g * 255.0));
+    const int bi = static_cast<int>(std::lround(b * 255.0));
+    char buf[32];
+    if (magnifier_rgb_) {
+        std::snprintf(buf, sizeof(buf), "rgb(%d, %d, %d)", ri, gi, bi);
+    } else {
+        std::snprintf(buf, sizeof(buf), "#%02X%02X%02X", ri, gi, bi);
+    }
+    return buf;
+}
+
+void SelectionWindow::draw_magnifier(const Cairo::RefPtr<Cairo::Context>& cr, int width,
+                                     int height) {
+    if (!snapshot_) {
+        return;
+    }
+    const int cpx = std::clamp(static_cast<int>(std::lround(cursor_x_ * scale_)), 0,
+                               snapshot_->get_width() - 1);
+    const int cpy = std::clamp(static_cast<int>(std::lround(cursor_y_ * scale_)), 0,
+                               snapshot_->get_height() - 1);
+
+    const int sample = 8;  // 物理像素半径，共 17x17
+    const double panel = 132.0;
+    const double zoom = panel / static_cast<double>(2 * sample + 1);
+    const double box_h = panel + 26.0;
+
+    // 面板位置：默认光标右下方，靠近边缘时翻到另一侧
+    double px = cursor_x_ + 20.0;
+    double py = cursor_y_ + 20.0;
+    if (px + panel + 8 > width) {
+        px = cursor_x_ - panel - 20.0;
+    }
+    if (py + box_h + 8 > height) {
+        py = cursor_y_ - box_h - 20.0;
+    }
+    px = std::clamp(px, 8.0, std::max(8.0, width - panel - 8.0));
+    py = std::clamp(py, 8.0, std::max(8.0, height - box_h - 8.0));
+
+    // 背景
+    cr->set_source_rgba(0.08, 0.10, 0.14, 0.94);
+    cr->rectangle(px - 3.0, py - 3.0, panel + 6.0, box_h + 6.0);
+    cr->fill();
+
+    // 放大像素（最近邻）
+    cr->save();
+    cr->rectangle(px, py, panel, panel);
+    cr->clip();
+    cr->translate(px + panel * 0.5, py + panel * 0.5);
+    cr->scale(zoom, zoom);
+    cr->translate(-(static_cast<double>(cpx) + 0.5), -(static_cast<double>(cpy) + 0.5));
+    auto pattern = Cairo::SurfacePattern::create(snapshot_);
+    pattern->set_filter(Cairo::SurfacePattern::Filter::NEAREST);
+    cr->set_source(pattern);
+    cr->paint();
+    cr->restore();
+
+    // 边框
+    cr->set_source_rgba(0.18, 0.72, 1.0, 0.95);
+    cr->set_line_width(1.5);
+    cr->rectangle(px + 0.5, py + 0.5, panel - 1.0, panel - 1.0);
+    cr->stroke();
+
+    // 中心十字，标记当前采样的像素
+    cr->set_source_rgba(1.0, 0.25, 0.25, 0.9);
+    cr->set_line_width(1.0);
+    cr->move_to(px + panel * 0.5, py);
+    cr->line_to(px + panel * 0.5, py + panel);
+    cr->move_to(px, py + panel * 0.5);
+    cr->line_to(px + panel, py + panel * 0.5);
+    cr->stroke();
+
+    // 色值文本
+    cr->set_source_rgba(0.95, 0.97, 1.0, 1.0);
+    cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                         Cairo::ToyFontFace::Weight::BOLD);
+    cr->set_font_size(12.0);
+    cr->move_to(px + 8.0, py + panel + 18.0);
+    cr->show_text(cursor_color_text());
+}
+
+void SelectionWindow::refresh_snapshot() {
+    if (!callbacks_.on_refresh) {
+        return;
+    }
+    auto refreshed = callbacks_.on_refresh();
+    if (refreshed.has_value()) {
+        apply_refresh(std::move(*refreshed));
+    }
+}
+
+void SelectionWindow::apply_refresh(SelectionRefresh refresh) {
+    if (!refresh.surface) {
+        return;
+    }
+    cancel_text_input();
+    snapshot_ = std::move(refresh.surface);
+    cursor_snapshot_ = std::move(refresh.cursor_surface);
+    show_cursor_ = false;
+    if (refresh.scale > 0.0) {
+        scale_ = refresh.scale;
+    }
+    snap_.set_window_targets(std::move(refresh.window_targets));
+
+    // 用新快照替换历史中的当前帧
+    if (snapshots_.empty()) {
+        snapshots_.push_back(snapshot_);
+        snapshot_index_ = 0;
+    } else if (snapshot_index_ < snapshots_.size()) {
+        snapshots_[snapshot_index_] = snapshot_;
+    }
+
+    // 旧选区/标注的坐标基于旧快照，刷新后全部重置
+    commands_.clear();
+    cmd_cursor_ = 0;
+    preview_cmd_.reset();
+    gizmo_ = ElementGizmo{};
+    selection_ = util::RectI{};
+    drag_mode_ = DragMode::None;
+    edge_grab_pending_ = false;
+    hover_snap_.reset();
+    guide_x_.reset();
+    guide_y_.reset();
+    toolbar_visible_ = false;
+    toolbar_->set_visible(false);
+    update_undo_redo_state();
+    area_.queue_draw();
 }
 
 Cairo::RefPtr<Cairo::ImageSurface> SelectionWindow::export_selection_surface() const {
     const auto phys = util::logical_rect_to_physical(selection_, scale_);
-    auto cropped = capture::crop_surface(snapshot_, phys);
+    const auto& src = display_surface();
+    auto cropped = capture::crop_surface(src, phys);
     if (!cropped) {
         return {};
     }
@@ -1172,7 +1385,7 @@ Cairo::RefPtr<Cairo::ImageSurface> SelectionWindow::export_selection_surface() c
     auto cr = Cairo::Context::create(cropped);
     cr->set_operator(Cairo::Context::Operator::OVER);
     for (std::size_t i = 0; i < cmd_cursor_; ++i) {
-        render_draw_command(cr, snapshot_, commands_[i], phys.x, phys.y, 0.0, 0.0);
+        render_draw_command(cr, src, commands_[i], phys.x, phys.y, 0.0, 0.0);
     }
     return cropped;
 }

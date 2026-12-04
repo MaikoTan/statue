@@ -263,6 +263,21 @@ void start_capture_flow(Gtk::Application& app,
     shot.argb32_data.clear();
     shot.argb32_data.shrink_to_fit();
 
+    // 交互式截图时额外捕获一份含鼠标指针的快照，供 ` 键切换显示指针
+    const bool interactive = !quick_mode && !ocr_only;
+    Cairo::RefPtr<Cairo::ImageSurface> cursor_surface;
+    if (interactive) {
+        try {
+            auto cursor_shot = backend.capture_workspace(true);
+            if (cursor_shot.valid() && cursor_shot.width == surface->get_width() &&
+                cursor_shot.height == surface->get_height()) {
+                cursor_surface = cursor_shot.to_cairo_surface();
+            }
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "cursor capture failed: %s\n", e.what());
+        }
+    }
+
     auto record_to_memory = [&memory](const Cairo::RefPtr<Cairo::ImageSurface>& surf,
                                       const std::vector<std::uint8_t>& png) {
         memory.push(png, surf->get_width(), surf->get_height());
@@ -348,9 +363,39 @@ void start_capture_flow(Gtk::Application& app,
     if (last_region) {
         previous_region = *last_region;
     }
+    // F5 刷新：重新捕获整屏（含可选鼠标指针版本）并重建窗口目标
+    cb.on_refresh = [interactive]()
+        -> std::optional<statue::overlay::SelectionRefresh> {
+        statue::capture::KWinScreenShot2Backend fresh_backend;
+        try {
+            auto fresh = fresh_backend.capture_workspace(false);
+            if (!fresh.valid()) {
+                return std::nullopt;
+            }
+            statue::overlay::SelectionRefresh result;
+            result.surface = fresh.to_cairo_surface();
+            result.scale = fresh.scale;
+            result.window_targets = statue::services::query_kwin_window_targets();
+            if (interactive) {
+                try {
+                    auto fresh_cursor = fresh_backend.capture_workspace(true);
+                    if (fresh_cursor.valid() &&
+                        fresh_cursor.width == fresh.width &&
+                        fresh_cursor.height == fresh.height) {
+                        result.cursor_surface = fresh_cursor.to_cairo_surface();
+                    }
+                } catch (const std::exception&) {
+                }
+            }
+            return result;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "refresh capture failed: %s\n", e.what());
+            return std::nullopt;
+        }
+    };
     auto* win = Gtk::make_managed<statue::overlay::SelectionWindow>(
         std::move(surface), scale, std::move(cb), std::move(window_targets),
-        std::move(previous_region));
+        std::move(previous_region), std::move(cursor_surface));
     if (history) {
         win->load_history(*history);
     }
