@@ -11,6 +11,7 @@ pkg_check_modules(GTKMM4 REQUIRED IMPORTED_TARGET gtkmm-4.0)
 pkg_check_modules(GTK4_LAYER_SHELL REQUIRED IMPORTED_TARGET gtk4-layer-shell-0)
 pkg_check_modules(LIBRSVG REQUIRED IMPORTED_TARGET librsvg-2.0)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(ATSPI REQUIRED IMPORTED_TARGET atspi-2)
 find_package(nlohmann_json REQUIRED)
 
 # 生成 KWin plasma-window-management Wayland 客户端协议代码
@@ -58,6 +59,7 @@ target_link_libraries(statue_core PUBLIC
     PkgConfig::GTK4_LAYER_SHELL
     PkgConfig::LIBRSVG
     PkgConfig::WAYLAND_CLIENT
+    PkgConfig::ATSPI
     nlohmann_json::nlohmann_json
 )
 target_compile_definitions(statue_core PRIVATE

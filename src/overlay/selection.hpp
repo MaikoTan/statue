@@ -83,6 +83,7 @@ private:
     [[nodiscard]] std::string cursor_color_text() const;
     // 当前用于显示/导出的底图（`` ` `` 切换是否显示截到的鼠标指针）
     [[nodiscard]] const Cairo::RefPtr<Cairo::ImageSurface>& display_surface() const;
+    void query_atspi_targets();
     void refresh_snapshot();
     void apply_refresh(SelectionRefresh refresh);
 
@@ -143,6 +144,9 @@ private:
     std::optional<int> guide_x_;
     std::optional<int> guide_y_;
     bool snap_enabled_ = true;  // Tab 切换窗口/元素检测
+    // Tab 循环模式：0=窗口检测, 1=UI 元素检测(AT-SPI), 2=关闭吸附
+    int snap_source_mode_ = 0;
+    std::vector<services::SnapTarget> window_targets_backup_;
     std::optional<util::RectI> previous_region_;  // R 键恢复的上一次成功选区
 };
 

@@ -1,12 +1,99 @@
 #include "services/snap.hpp"
 
+#include <atspi/atspi.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 
 namespace statue::services {
 
 namespace {
+
+// AT-SPI 树遍历：返回所有可见元素的屏幕坐标矩形
+// 以 root 为根做有限深度 DFS；每个节点都要经过 get_extents 取值
+std::vector<SnapTarget> collect_atspi_tree(int max_depth, int max_nodes) {
+    std::vector<SnapTarget> out;
+    if (max_depth <= 0 || max_nodes <= 0) {
+        return out;
+    }
+
+    struct Pending {
+        AtspiAccessible* node;
+        int depth;
+    };
+    std::vector<Pending> stack;
+    if (AtspiAccessible* desktop = atspi_get_desktop(0)) {
+        stack.push_back({desktop, 0});
+    }
+
+    int visited = 0;
+    while (!stack.empty() && visited < max_nodes) {
+        const Pending cur = stack.back();
+        stack.pop_back();
+
+        GError* err = nullptr;
+        if (ATSPI_IS_ACCESSIBLE(cur.node) && atspi_accessible_get_role(cur.node, &err) != ATSPI_ROLE_INVALID) {
+            const gint children = atspi_accessible_get_child_count(cur.node, nullptr);
+            if (children > 0) {
+                AtspiComponent* comp = ATSPI_COMPONENT(cur.node);
+                if (comp) {
+                    AtspiRect* rect = atspi_component_get_extents(comp, ATSPI_COORD_TYPE_SCREEN, nullptr);
+                    if (rect && rect->width > 4 && rect->height > 4) {
+                        char* name = atspi_accessible_get_name(cur.node, nullptr);
+                        out.push_back(SnapTarget{
+                            util::RectI{static_cast<int>(rect->x),
+                                        static_cast<int>(rect->y),
+                                        static_cast<int>(rect->width),
+                                        static_cast<int>(rect->height)},
+                            SnapSource::AtSpi,
+                            name && *name ? name : (cur.depth == 0 ? "desktop" : ""),
+                        });
+                        g_free(name);
+                    }
+                    g_free(rect);
+                }
+            }
+            // 继续下钻：Wayland 下部分 Qt/GTK 应用可达，不可达时为空
+            if (cur.depth < max_depth) {
+                for (gint i = 0; i < children; ++i) {
+                    GError* cerr = nullptr;
+                    AtspiAccessible* child = atspi_accessible_get_child_at_index(cur.node, i, &cerr);
+                    if (child && ATSPI_IS_ACCESSIBLE(child)) {
+                        stack.push_back({child, cur.depth + 1});
+                    } else if (cerr) {
+                        g_error_free(cerr);
+                    }
+                }
+            }
+        } else if (err) {
+            g_error_free(err);
+        }
+        ++visited;
+    }
+    return out;
+}
+
+// 裁剪到桌面范围内，避免异常坐标（Wayland 下 atspi 可能返回巨大值）
+void clamp_to_desktop(std::vector<SnapTarget>& targets, int desk_w, int desk_h) {
+    if (desk_w <= 0 || desk_h <= 0) {
+        targets.clear();
+        return;
+    }
+    // 起点在桌面外的元素直接丢弃；裁剪后退化为零尺寸的也无吸附价值
+    targets.erase(std::remove_if(targets.begin(), targets.end(),
+                                 [desk_w, desk_h](const SnapTarget& t) {
+                                     return t.rect.x > desk_w || t.rect.y > desk_h;
+                                 }),
+                  targets.end());
+    for (auto& t : targets) {
+        t.rect = t.rect.clamped(desk_w, desk_h);
+    }
+    targets.erase(std::remove_if(targets.begin(), targets.end(),
+                                 [](const SnapTarget& t) { return t.rect.is_empty(); }),
+                  targets.end());
+}
 
 inline int pixel_luma(const std::uint8_t* data, int stride, int x, int y) noexcept {
     const std::uint8_t* p = data + static_cast<std::size_t>(y) * stride + static_cast<std::size_t>(x) * 4;
@@ -136,8 +223,36 @@ std::vector<SnapTarget> query_atspi_targets(bool enabled) {
     if (!enabled) {
         return {};
     }
-    // AT-SPI 实验开关保留扩展位（Wayland 下仅覆盖部分 GTK/Qt 应用，默认不开启）
-    return {};
+    // 无会话总线时 atspi 内部会尝试 autostart registryd，在沙箱/CI 下会直接 abort。
+    // 这里显式检查 AT-SPI 总线地址与 DBUS_SESSION_BUS_ADDRESS 后再初始化。
+    if (!g_getenv("ATSPI_BUS_ADDRESS") && !g_getenv("DBUS_SESSION_BUS_ADDRESS")) {
+        return {};
+    }
+    const int rc = atspi_init();
+    if (rc < 0) {
+        return {};
+    }
+    auto targets = collect_atspi_tree(12, 4000);
+    // 桌面尺寸直接用 root 组件坐标（0,0,width,height）
+    if (AtspiAccessible* root = atspi_get_desktop(0)) {
+        GError* err = nullptr;
+        AtspiComponent* comp = ATSPI_COMPONENT(root);
+        AtspiRect* rect = comp ? atspi_component_get_extents(comp, ATSPI_COORD_TYPE_SCREEN, &err)
+                               : nullptr;
+        if (err) {
+            g_error_free(err);
+        }
+        if (rect) {
+            clamp_to_desktop(targets, static_cast<int>(rect->width),
+                             static_cast<int>(rect->height));
+            g_free(rect);
+        } else {
+            targets.clear();
+        }
+    } else {
+        targets.clear();
+    }
+    return targets;
 }
 
 }  // namespace statue::services

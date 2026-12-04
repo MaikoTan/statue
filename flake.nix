@@ -40,6 +40,8 @@
           pango
           wayland
           kdePackages.plasma-wayland-protocols
+          # AT-SPI 元素边界查询（P2 实验特性，默认关闭）
+          at-spi2-core
           nlohmann_json
         ];
       in

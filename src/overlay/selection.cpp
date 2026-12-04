@@ -62,6 +62,7 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
     , scale_(scale > 0.0 ? scale : 1.0)
     , callbacks_(std::move(callbacks))
     , previous_region_(std::move(previous_region)) {
+    window_targets_backup_ = window_targets;
     snap_.set_window_targets(std::move(window_targets));
     // 首张快照作为会话历史的起点，` ,` / `.` 可在此基础上回退/前进
     snapshots_.push_back(snapshot_);
@@ -576,9 +577,18 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             if (active_text_entry_) {
                 return false;
             }
-            // Tab：切换窗口/元素检测吸附
+            // Tab：在两种检测模式间循环：窗口 -> UI 元素(AT-SPI) -> 关闭
             if (keyval == GDK_KEY_Tab) {
-                snap_enabled_ = !snap_enabled_;
+                if (snap_source_mode_ == 0) {
+                    snap_source_mode_ = 1;
+                    query_atspi_targets();
+                } else if (snap_source_mode_ == 1) {
+                    snap_source_mode_ = 0;
+                    snap_.set_window_targets(window_targets_backup_);
+                } else {
+                    snap_source_mode_ = 0;
+                }
+                snap_enabled_ = (snap_source_mode_ != 2);
                 if (!snap_enabled_) {
                     hover_snap_.reset();
                 }
@@ -1324,6 +1334,18 @@ void SelectionWindow::draw_magnifier(const Cairo::RefPtr<Cairo::Context>& cr, in
     cr->set_font_size(12.0);
     cr->move_to(px + 8.0, py + panel + 18.0);
     cr->show_text(cursor_color_text());
+}
+
+void SelectionWindow::query_atspi_targets() {
+    // AT-SPI 元素边界查询：阻塞式遍历可达树，作为 Tab 的实验性检测模式
+    auto targets = services::query_atspi_targets(true);
+    // 自身排除：查询结果里可能包含本 overlay 窗口
+    targets.erase(std::remove_if(targets.begin(), targets.end(),
+                                 [](const services::SnapTarget& t) {
+                                     return t.label == "statue-selection";
+                                 }),
+                  targets.end());
+    snap_.set_window_targets(std::move(targets));
 }
 
 void SelectionWindow::refresh_snapshot() {

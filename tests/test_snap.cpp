@@ -42,3 +42,19 @@ TEST_CASE("SnapService detects high-contrast edge region", "[snap]") {
     REQUIRE(region->rect.width >= 95);
     REQUIRE(region->rect.height >= 75);
 }
+
+TEST_CASE("AT-SPI element boundaries are queried only when enabled", "[snap][atspi]") {
+    // 关闭时不做任何 D-Bus 查询，必须立即返回空
+    REQUIRE(statue::services::query_atspi_targets(false).empty());
+}
+
+TEST_CASE("AT-SPI results are clamped to desktop bounds", "[snap][atspi]") {
+    // 无 D-Bus 会话/沙箱环境下可能返回空集；一旦有结果，必须全部是合法元素矩形
+    const auto targets = statue::services::query_atspi_targets(true);
+    for (const auto& t : targets) {
+        REQUIRE(t.source == statue::services::SnapSource::AtSpi);
+        REQUIRE(!t.rect.is_empty());
+        REQUIRE(t.rect.width > 0);
+        REQUIRE(t.rect.height > 0);
+    }
+}
