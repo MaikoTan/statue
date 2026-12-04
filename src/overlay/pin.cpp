@@ -5,6 +5,8 @@
 #include "util/i18n.hpp"
 
 #include <gdk/gdkkeysyms.h>
+#include <giomm/file.h>
+#include <giomm/fileicon.h>
 #include <giomm/liststore.h>
 #include <giomm/themedicon.h>
 #include <gtkmm/eventcontrollerkey.h>
@@ -563,11 +565,17 @@ void PinWindow::setup_context_menu() {
 
     auto make_item = [](const Glib::ustring& label,
                         const Glib::ustring& action,
-                        const char* icon_name = nullptr,
+                        const char* icon_file = nullptr,
                         const Glib::ustring& accel = {}) {
         auto item = Gio::MenuItem::create(label, action);
-        if (icon_name && *icon_name) {
-            item->set_icon(Gio::ThemedIcon::create(icon_name));
+        if (icon_file && *icon_file) {
+            // 使用项目自带 SVG，避免依赖用户当前 GTK 图标主题
+            const auto path = resolve_icon_path(icon_file);
+            if (!path.empty()) {
+                auto file = Gio::File::create_for_path(path);
+                // glibmm 的 FileIcon::create() 无参，走 C API 构造后 wrap
+                item->set_icon(Glib::wrap(g_file_icon_new(file->gobj()), true));
+            }
         }
         if (!accel.empty()) {
             item->set_attribute_value("accel", Glib::Variant<Glib::ustring>::create(accel));
@@ -577,19 +585,19 @@ void PinWindow::setup_context_menu() {
 
     auto menu = Gio::Menu::create();
     auto sec_edit = Gio::Menu::create();
-    sec_edit->append_item(make_item(_("Annotate"), "pin.annotate", "document-edit-symbolic"));
-    sec_edit->append_item(make_item(_("Recognize Text"), "pin.ocr", "edit-find-symbolic"));
+    sec_edit->append_item(make_item(_("Annotate"), "pin.annotate", "menu-annotate.svg"));
+    sec_edit->append_item(make_item(_("Recognize Text"), "pin.ocr", "menu-ocr.svg"));
     menu->append_section(sec_edit);
 
     auto sec_io = Gio::Menu::create();
-    sec_io->append_item(make_item(_("Copy Image"), "pin.copy", "edit-copy-symbolic", "<Control>c"));
-    sec_io->append_item(make_item(_("Save As..."), "pin.save", "document-save-symbolic"));
-    sec_io->append_item(make_item(_("Click-through"), "pin.passthrough", "input-mouse-symbolic", "p"));
+    sec_io->append_item(make_item(_("Copy Image"), "pin.copy", "menu-copy.svg", "<Control>c"));
+    sec_io->append_item(make_item(_("Save As..."), "pin.save", "menu-save.svg"));
+    sec_io->append_item(make_item(_("Click-through"), "pin.passthrough", "menu-passthrough.svg", "p"));
     menu->append_section(sec_io);
 
     auto sec_win = Gio::Menu::create();
-    sec_win->append_item(make_item(_("Hide Pin"), "pin.hide", "view-conceal-symbolic"));
-    sec_win->append_item(make_item(_("Close Pin"), "pin.destroy", "window-close-symbolic", "Escape"));
+    sec_win->append_item(make_item(_("Hide Pin"), "pin.hide", "menu-hide.svg"));
+    sec_win->append_item(make_item(_("Close Pin"), "pin.destroy", "menu-close.svg", "Escape"));
     menu->append_section(sec_win);
 
     context_menu_.set_menu_model(menu);

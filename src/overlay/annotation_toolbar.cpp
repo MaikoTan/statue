@@ -147,7 +147,7 @@ const char* icon_filename(IconKind kind) {
     return nullptr;
 }
 
-std::filesystem::path resolve_icon_path(const char* filename) {
+std::filesystem::path detail_resolve_icon_path(const char* filename) {
     namespace fs = std::filesystem;
     if (!filename) {
         return {};
@@ -461,6 +461,10 @@ void render_mosaic(const Cairo::RefPtr<Cairo::Context>& cr,
 }
 
 }  // namespace
+
+std::string resolve_icon_path(const char* filename) {
+    return detail_resolve_icon_path(filename).string();
+}
 
 void ensure_toolbar_css(const Glib::RefPtr<Gdk::Display>& display) {
     if (!display) {

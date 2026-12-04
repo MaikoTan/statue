@@ -25,6 +25,9 @@ namespace statue::overlay {
 // 为指定 Display 注册统一的浮动工具栏与二级属性栏 CSS
 void ensure_toolbar_css(const Glib::RefPtr<Gdk::Display>& display);
 
+// 解析图标文件路径：优先安装目录，其次源码目录（开发构建）
+std::string resolve_icon_path(const char* filename);
+
 // 统一渲染单条矢量标注命令（截图选区与贴图编辑共用）
 void render_draw_command(const Cairo::RefPtr<Cairo::Context>& cr,
                          const Cairo::RefPtr<Cairo::ImageSurface>& base_surface,
