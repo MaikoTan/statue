@@ -1,54 +1,33 @@
 {
-  // 说明：result/bin/statue 是 Nix 生成的 bash 包装脚本，gdb 无法直接加载；
-  // 这里直接运行其底层的 ELF 文件 .statue-wrapped，并手动补齐包装脚本原本注入的
-  // PATH / TESSDATA_PREFIX。若升级 nixpkgs 后路径 hash 变化，用以下命令获取新值：
-  //   grep -o "TESSDATA_PREFIX='[^']*'" result/bin/statue
-  //   grep -o "PATH='/nix/store/[^']*'" result/bin/statue
+  // 依赖 direnv 插件自动加载 flake devShell：PATH 中的 gdb/tesseract/wl-clipboard
+  // 与 TESSDATA_PREFIX 都由 devShell 注入，无需在此硬编码 /nix/store 路径。
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run ./result/bin/statue capture",
-      "type": "cppdbg",
-      "request": "launch",
-      "program": "${workspaceFolder}/result/bin/.statue-wrapped",
-      "args": ["capture"],
-      "stopAtEntry": false,
-      "cwd": "${workspaceFolder}",
-      "environment": [
-        {
-          "name": "TESSDATA_PREFIX",
-          "value": "/nix/store/3cb3znky9sy74dyxsy3n1w8sw9gp788d-statue-tessdata/share/tessdata"
-        },
-        {
-          "name": "PATH",
-          "value": "/nix/store/l6pkhs0zbl3h7n4346895knvsnd2rjhs-tesseract-5.5.4/bin:/nix/store/ggjikg8qn4dxw9q9r3dpzz8yxn5vf1cq-wl-clipboard-2.3.0/bin:${env:PATH}"
-        }
-      ],
-      "externalConsole": false,
-      "MIMode": "gdb",
-      "miDebuggerPath": "/nix/store/xy2jdcxiidn2sym1mbzwdr1n1jvhwg59-gdb-17.2/bin/gdb"
-    },
-    {
-      "name": "Debug build/statue capture",
+      "name": "Debug build/statue capture (direnv)",
       "type": "cppdbg",
       "request": "launch",
       "program": "${workspaceFolder}/build/statue",
       "args": ["capture"],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",
-      "environment": [
-        {
-          "name": "TESSDATA_PREFIX",
-          "value": "/nix/store/3cb3znky9sy74dyxsy3n1w8sw9gp788d-statue-tessdata/share/tessdata"
-        },
-        {
-          "name": "PATH",
-          "value": "/nix/store/l6pkhs0zbl3h7n4346895knvsnd2rjhs-tesseract-5.5.4/bin:/nix/store/ggjikg8qn4dxw9q9r3dpzz8yxn5vf1cq-wl-clipboard-2.3.0/bin:${env:PATH}"
-        }
-      ],
+      "environment": [],
       "externalConsole": false,
       "MIMode": "gdb",
-      "miDebuggerPath": "/nix/store/xy2jdcxiidn2sym1mbzwdr1n1jvhwg59-gdb-17.2/bin/gdb"
+      "miDebuggerPath": "gdb"
+    },
+    {
+      "name": "Debug build/statue (no args, direnv)",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/statue",
+      "args": [],
+      "stopAtEntry": false,
+      "cwd": "${workspaceFolder}",
+      "environment": [],
+      "externalConsole": false,
+      "MIMode": "gdb",
+      "miDebuggerPath": "gdb"
     }
   ]
 }
