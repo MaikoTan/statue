@@ -704,6 +704,18 @@ void AnnotationToolbar::set_custom_color(const model::ColorRGBA& color) {
     custom_swatch_.queue_draw();
 }
 
+void AnnotationToolbar::adjust_size(int steps) {
+    const double next = std::clamp(size_value_ + steps, 1.0, 24.0);
+    if (next == size_value_) {
+        return;
+    }
+    size_value_ = next;
+    if (size_scale_.get_value() != size_value_) {
+        size_scale_.set_value(size_value_);
+    }
+    update_size_label();
+}
+
 void AnnotationToolbar::update_size_label() {
     char buf[16];
     if (active_tool_ == model::ToolType::Text) {

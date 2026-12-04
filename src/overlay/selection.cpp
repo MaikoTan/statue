@@ -7,6 +7,7 @@
 #include <gdk/gdkkeysyms.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/eventcontrollermotion.h>
+#include <gtkmm/eventcontrollerscroll.h>
 #include <gtkmm/gestureclick.h>
 #include <gtkmm/gesturedrag.h>
 
@@ -532,6 +533,20 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
     });
     area_.add_controller(click);
 
+    // 滚轮在编辑模式下调整画笔粗细（Snipaste 同）；无工具时缩放贴图之外不影响选区
+    auto scroll = Gtk::EventControllerScroll::create();
+    scroll->set_flags(Gtk::EventControllerScroll::Flags::VERTICAL);
+    scroll->signal_scroll().connect([this](double, double dy) -> bool {
+        const auto active_tool = toolbar_->active_tool();
+        if (active_tool.has_value() && drag_mode_ == DragMode::None) {
+            toolbar_->adjust_size(dy < 0 ? 1 : -1);
+            area_.queue_draw();
+            return true;
+        }
+        return false;
+    }, false);
+    area_.add_controller(scroll);
+
     // 鼠标移动：更新吸附预览 & 光标形状
     auto motion = Gtk::EventControllerMotion::create();
     motion->signal_motion().connect([this](double x, double y) {
@@ -775,6 +790,15 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
                 return true;
             }
 
+            // `[` / `]`：编辑模式下调整画笔粗细（Snipaste 同）
+            if (keyval == GDK_KEY_bracketleft || keyval == GDK_KEY_bracketright) {
+                const auto active_tool = toolbar_->active_tool();
+                if (active_tool.has_value() && drag_mode_ == DragMode::None) {
+                    toolbar_->adjust_size(keyval == GDK_KEY_bracketleft ? -1 : 1);
+                    area_.queue_draw();
+                    return true;
+                }
+            }
             if (ctrl && (keyval == GDK_KEY_z || keyval == GDK_KEY_Z)) {
                 if (gizmo_.undo_edit(commands_)) {
                     area_.queue_draw();

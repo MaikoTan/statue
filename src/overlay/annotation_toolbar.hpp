@@ -75,6 +75,8 @@ public:
 
     void set_undo_redo_sensitive(bool can_undo, bool can_redo);
     void set_custom_color(const model::ColorRGBA& color);
+    // 相对调整粗细/字号/马赛克块大小（供滚轮与 `[` `]` 快捷键复用，正值变粗）
+    void adjust_size(int steps);
 
 private:
     void setup_main_toolbar(bool include_move_tool);

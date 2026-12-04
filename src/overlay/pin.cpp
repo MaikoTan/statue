@@ -418,6 +418,13 @@ PinWindow::PinWindow(std::uint64_t id,
             const auto state = scroll_raw->get_current_event_state();
             const bool ctrl =
                 (state & Gdk::ModifierType::CONTROL_MASK) == Gdk::ModifierType::CONTROL_MASK;
+            if (annotating_ && toolbar_->active_tool().has_value() && !drawing_ &&
+                !gizmo_.dragging()) {
+                // 编辑模式下滚轮调整画笔粗细（Snipaste 同）
+                toolbar_->adjust_size(dy < 0 ? 1 : -1);
+                area_.queue_draw();
+                return true;
+            }
             if (ctrl) {
                 opacity_ = std::clamp(opacity_ - dy * 0.08, 0.15, 1.0);
                 area_.queue_draw();
@@ -583,6 +590,16 @@ PinWindow::PinWindow(std::uint64_t id,
                     pos_x_d_ = static_cast<double>(pos_x_);
                     pos_y_d_ = static_cast<double>(pos_y_);
                     set_overlay_margins(*this, pos_x_, pos_y_);
+                    area_.queue_draw();
+                    return true;
+                }
+            }
+
+            // `[` / `]`：编辑模式下调整画笔粗细（Snipaste 同）
+            if (keyval == GDK_KEY_bracketleft || keyval == GDK_KEY_bracketright) {
+                if (annotating_ && toolbar_->active_tool().has_value() && !drawing_ &&
+                    !gizmo_.dragging()) {
+                    toolbar_->adjust_size(keyval == GDK_KEY_bracketleft ? -1 : 1);
                     area_.queue_draw();
                     return true;
                 }
