@@ -93,6 +93,10 @@ private:
     int active_handle_ = -1;
     double drag_start_x_ = 0.0;
     double drag_start_y_ = 0.0;
+    // 区域外按下时暂存的推定边（0=上, 1=右, 2=下, 3=左）：
+    // 纯单击=把该边拉到鼠标处，发生位移=改判为重新建立选区
+    bool edge_grab_pending_ = false;
+    int edge_grab_index_ = 0;
     double cursor_x_ = 0.0;
     double cursor_y_ = 0.0;
     bool has_cursor_ = false;

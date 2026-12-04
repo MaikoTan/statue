@@ -13,17 +13,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
-#include <utility>
 
 namespace statue::overlay {
 
 namespace {
 
-// 点到矩形的最近边距离：返回 (距离, 边索引)，边索引 0=上, 1=右, 2=下, 3=左
 // 点在矩形外部时，只比较到各边的外部距离，取最小者作为推定的调整目标边
-[[nodiscard]] std::pair<int, int> nearest_edge_outside(const util::RectI& r,
-                                                      double px, double py) noexcept {
+// 返回边索引：0=上, 1=右, 2=下, 3=左
+[[nodiscard]] int nearest_edge_outside(const util::RectI& r, double px, double py) noexcept {
     const int left = r.x;
     const int top = r.y;
     const int right = r.x + r.width;
@@ -45,7 +42,7 @@ namespace {
             best = &c;
         }
     }
-    return {best->dist, best->edge};
+    return best->edge;
 }
 
 }  // namespace
@@ -263,19 +260,17 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             return;
         }
 
-        if (!selection_.is_empty()) {
-            const int h = hit_handle(x, y);
-            if (h >= 0) {
-                drag_mode_ = DragMode::Resizing;
-                active_handle_ = h;
-                drag_orig_selection_ = selection_;
-                return;
-            }
-            if (point_in_selection(x, y)) {
-                drag_mode_ = DragMode::MovingSelection;
-                drag_orig_selection_ = selection_;
-                return;
-            }
+        if (!selection_.is_empty() && hit_handle(x, y) < 0 && !point_in_selection(x, y)) {
+            // 点击在区域外：暂存预定的最近边，等 drag_update 判定是单击（拉边）还是拖拽（重建选区）
+            const int edge = nearest_edge_outside(selection_, x, y);
+            edge_grab_pending_ = true;
+            edge_grab_index_ = edge;
+            drag_orig_selection_ = selection_;
+            cursor_x_ = x;
+            cursor_y_ = y;
+            has_cursor_ = true;
+            area_.queue_draw();
+            return;
         }
 
         cancel_text_input();
@@ -297,6 +292,25 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
         const int max_w = area_.get_width();
         const int max_h = area_.get_height();
 
+        if (edge_grab_pending_) {
+            // 区域外按下后尚未产生位移：拖动超过阈值即改判为重新建立选区
+            if (std::hypot(offset_x, offset_y) >= 4.0) {
+                edge_grab_pending_ = false;
+                cancel_text_input();
+                commands_.clear();
+                cmd_cursor_ = 0;
+                update_undo_redo_state();
+                drag_mode_ = DragMode::Creating;
+                toolbar_visible_ = false;
+                toolbar_->set_visible(false);
+                selection_ = util::RectI{static_cast<int>(std::lround(drag_start_x_)),
+                                         static_cast<int>(std::lround(drag_start_y_)),
+                                         0,
+                                         0};
+                area_.queue_draw();
+                return;
+            }
+        }
         if (drag_mode_ == DragMode::Creating) {
             int x1 = static_cast<int>(std::lround(drag_start_x_));
             int y1 = static_cast<int>(std::lround(drag_start_y_));
@@ -382,7 +396,51 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
         guide_x_.reset();
         guide_y_.reset();
 
-        if (finished == DragMode::Creating) {
+        const bool edge_grab = edge_grab_pending_;
+        const int edge_grab_edge = edge_grab_index_;
+        edge_grab_pending_ = false;
+        const int sw = area_.get_width();
+        const int sh = area_.get_height();
+
+        if (edge_grab) {
+            // 区域外单击（无位移）：把预定的最近边拉到鼠标位置，保留原选区
+            int cx = static_cast<int>(std::lround(drag_start_x_));
+            int cy = static_cast<int>(std::lround(drag_start_y_));
+            if (snap_enabled_ && snapshot_) {
+                const auto snapped = snap_.snap_point(cx, cy, 10);
+                cx = snapped.x;
+                cy = snapped.y;
+            }
+            cx = std::clamp(cx, 0, sw);
+            cy = std::clamp(cy, 0, sh);
+            int left = drag_orig_selection_.x;
+            int top = drag_orig_selection_.y;
+            int right = drag_orig_selection_.x + drag_orig_selection_.width;
+            int bottom = drag_orig_selection_.y + drag_orig_selection_.height;
+            if (edge_grab_edge == 0) {
+                top = cy;
+            } else if (edge_grab_edge == 1) {
+                right = cx;
+            } else if (edge_grab_edge == 2) {
+                bottom = cy;
+            } else {
+                left = cx;
+            }
+            selection_ = util::RectI::from_points(left, top, right, bottom).clamped(sw, sh);
+            if (selection_.is_empty()) {
+                selection_ = util::RectI{};
+                toolbar_visible_ = false;
+                toolbar_->set_visible(false);
+            } else {
+                toolbar_visible_ = true;
+                toolbar_->set_visible(true);
+                update_toolbar_position();
+                cursor_x_ = selection_.x + selection_.width * 0.5;
+                cursor_y_ = selection_.y + selection_.height * 0.5;
+                has_cursor_ = true;
+            }
+            area_.queue_draw();
+        } else if (finished == DragMode::Creating) {
             if (std::hypot(offset_x, offset_y) < 4.0 && hover_snap_.has_value()) {
                 selection_ = hover_snap_->rect.clamped(area_.get_width(), area_.get_height());
             }
@@ -453,49 +511,6 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             } else {
                 cancel_selection();
             }
-        } else if (btn == GDK_BUTTON_PRIMARY && n_press == 1 && !selection_.is_empty() &&
-                   !point_in_selection(x, y) && hit_handle(x, y) < 0 &&
-                   !toolbar_->active_tool().has_value()) {
-            // 区域外单击：推定用户想调整最近的一条边到鼠标所在位置（可叠加吸附）
-            const auto [dist, edge] = nearest_edge_outside(selection_, x, y);
-            static_cast<void>(dist);
-            int cx = static_cast<int>(std::lround(x));
-            int cy = static_cast<int>(std::lround(y));
-            if (snap_enabled_ && snapshot_) {
-                const auto snapped = snap_.snap_point(cx, cy, 10);
-                cx = snapped.x;
-                cy = snapped.y;
-            }
-            cx = std::clamp(cx, 0, area_.get_width());
-            cy = std::clamp(cy, 0, area_.get_height());
-            int left = selection_.x;
-            int top = selection_.y;
-            int right = selection_.x + selection_.width;
-            int bottom = selection_.y + selection_.height;
-            if (edge == 0) {
-                top = cy;
-            } else if (edge == 1) {
-                right = cx;
-            } else if (edge == 2) {
-                bottom = cy;
-            } else {
-                left = cx;
-            }
-            selection_ = util::RectI::from_points(left, top, right, bottom).clamped(
-                area_.get_width(), area_.get_height());
-            if (selection_.is_empty()) {
-                selection_ = util::RectI{};
-                toolbar_visible_ = false;
-                toolbar_->set_visible(false);
-            } else {
-                toolbar_visible_ = true;
-                toolbar_->set_visible(true);
-                update_toolbar_position();
-                cursor_x_ = selection_.x + selection_.width * 0.5;
-                cursor_y_ = selection_.y + selection_.height * 0.5;
-                has_cursor_ = true;
-            }
-            area_.queue_draw();
         } else if (btn == GDK_BUTTON_PRIMARY && n_press == 2 &&
                    !toolbar_->active_tool().has_value() && !selection_.is_empty() &&
                    point_in_selection(x, y)) {
