@@ -53,6 +53,11 @@ public:
     [[nodiscard]] bool passthrough() const noexcept { return passthrough_; }
     void set_annotating(bool enabled);
     [[nodiscard]] bool annotating() const noexcept { return annotating_; }
+    // 高亮（Ctrl+A 选中所有可见贴图时使用）
+    void set_highlighted(bool highlighted);
+    [[nodiscard]] bool highlighted() const noexcept { return highlighted_; }
+    // 相对移动贴图位置（供方向键微调与多选整体移动使用）
+    void move_by(int dx, int dy);
 
 private:
     Cairo::RefPtr<Cairo::ImageSurface> ensure_surface();
@@ -90,6 +95,7 @@ private:
     bool annotating_ = false;
     bool drawing_ = false;
     bool eyedropper_active_ = false;
+    bool highlighted_ = false;
     std::chrono::steady_clock::time_point last_used_;
 
     PinManager* manager_ = nullptr;
@@ -134,6 +140,12 @@ public:
     void toggle_passthrough();
     void close_all();
     void enforce_lru(std::uint64_t keep_id = 0);
+
+    // 多选：高亮所有可见贴图（Ctrl+A），整体移动（方向键），关闭高亮贴图（Delete）
+    void set_all_highlighted(bool highlighted);
+    void move_highlighted(int dx, int dy);
+    void close_highlighted();
+    [[nodiscard]] bool any_highlighted() const noexcept;
 
     [[nodiscard]] std::size_t active_count() const noexcept { return pins_.size(); }
     [[nodiscard]] std::size_t total_decoded_bytes() const noexcept;

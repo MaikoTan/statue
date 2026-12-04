@@ -9,6 +9,7 @@
 #include <giomm/fileicon.h>
 #include <giomm/liststore.h>
 #include <giomm/themedicon.h>
+#include <glibmm/main.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/eventcontrollerscroll.h>
@@ -301,6 +302,10 @@ PinWindow::PinWindow(std::uint64_t id,
     auto drag = Gtk::GestureDrag::create();
     drag->set_button(GDK_BUTTON_PRIMARY);
     drag->signal_drag_begin().connect([this](double x, double y) {
+        // 开始拖动/标注时清除其它贴图的高亮（保持单一活跃贴图）
+        if (!annotating_ && manager_ && manager_->any_highlighted()) {
+            manager_->set_all_highlighted(false);
+        }
         if (eyedropper_active_) {
             drawing_ = false;
             return;
@@ -550,12 +555,14 @@ PinWindow::PinWindow(std::uint64_t id,
                         gizmo_.end(commands_);
                     }
                 } else {
-                    // 微调贴图在屏幕上的位置
-                    pos_x_ += static_cast<int>(nudge_x * step);
-                    pos_y_ += static_cast<int>(nudge_y * step);
-                    pos_x_d_ = static_cast<double>(pos_x_);
-                    pos_y_d_ = static_cast<double>(pos_y_);
-                    set_overlay_margins(*this, pos_x_, pos_y_);
+                    // 微调贴图在屏幕上的位置；若处于多选高亮状态则整体移动
+                    const int ddx = static_cast<int>(nudge_x * step);
+                    const int ddy = static_cast<int>(nudge_y * step);
+                    if (manager_ && manager_->any_highlighted()) {
+                        manager_->move_highlighted(ddx, ddy);
+                    } else {
+                        move_by(ddx, ddy);
+                    }
                 }
                 area_.queue_draw();
                 return true;
@@ -585,11 +592,11 @@ PinWindow::PinWindow(std::uint64_t id,
                     ady = 1;
                 }
                 if (adx != 0 || ady != 0) {
-                    pos_x_ += adx;
-                    pos_y_ += ady;
-                    pos_x_d_ = static_cast<double>(pos_x_);
-                    pos_y_d_ = static_cast<double>(pos_y_);
-                    set_overlay_margins(*this, pos_x_, pos_y_);
+                    if (manager_ && manager_->any_highlighted()) {
+                        manager_->move_highlighted(adx, ady);
+                    } else {
+                        move_by(adx, ady);
+                    }
                     area_.queue_draw();
                     return true;
                 }
@@ -605,7 +612,28 @@ PinWindow::PinWindow(std::uint64_t id,
                 }
             }
 
+            // Ctrl+A：选中（高亮）所有可见贴图；方向键整体移动，Delete 关闭
+            if (ctrl && !annotating_ && (keyval == GDK_KEY_a || keyval == GDK_KEY_A)) {
+                if (manager_) {
+                    manager_->set_all_highlighted(true);
+                } else {
+                    set_highlighted(true);
+                }
+                return true;
+            }
+            // Delete：关闭所有高亮贴图
+            if (!annotating_ && manager_ && manager_->any_highlighted() &&
+                (keyval == GDK_KEY_Delete || keyval == GDK_KEY_BackSpace)) {
+                manager_->close_highlighted();
+                return true;
+            }
+
             if (keyval == GDK_KEY_Escape) {
+                if (!annotating_ && manager_ && manager_->any_highlighted()) {
+                    // 多选态下 Esc 先清除高亮
+                    manager_->set_all_highlighted(false);
+                    return true;
+                }
                 if (shift) {
                     // Shift+Esc：直接销毁贴图
                     if (manager_) {
@@ -1075,6 +1103,26 @@ void PinWindow::set_passthrough(bool enabled) {
     area_.queue_draw();
 }
 
+void PinWindow::set_highlighted(bool highlighted) {
+    if (highlighted_ == highlighted) {
+        return;
+    }
+    highlighted_ = highlighted;
+    area_.queue_draw();
+}
+
+void PinWindow::move_by(int dx, int dy) {
+    if (dx == 0 && dy == 0) {
+        return;
+    }
+    pos_x_ += dx;
+    pos_y_ += dy;
+    pos_x_d_ = static_cast<double>(pos_x_);
+    pos_y_d_ = static_cast<double>(pos_y_);
+    set_overlay_margins(*this, pos_x_, pos_y_);
+    area_.queue_draw();
+}
+
 Cairo::RefPtr<Cairo::ImageSurface> PinWindow::ensure_surface() {
     last_used_ = std::chrono::steady_clock::now();
     if (!surface_ && !png_bytes_.empty()) {
@@ -1217,6 +1265,13 @@ void PinWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width, int 
         cr->restore();
     }
 
+    // 多选高亮：加粗强调边框，覆盖普通边框色
+    if (highlighted_) {
+        cr->set_source_rgba(1.0, 0.55, 0.18, opacity_);
+        cr->set_line_width(2.5);
+        cr->rectangle(1.25, 1.25, width - 2.5, height - 2.5);
+        cr->stroke();
+    }
     // 细边框提示置顶贴图边界（穿透模式下改为虚线琥珀色提示）
     if (passthrough_) {
         cr->save();
@@ -1308,6 +1363,41 @@ void PinManager::close_all() {
         p->close();
     }
     pins_.clear();
+}
+
+void PinManager::set_all_highlighted(bool highlighted) {
+    for (auto& p : pins_) {
+        p->set_highlighted(highlighted);
+    }
+}
+
+bool PinManager::any_highlighted() const noexcept {
+    return std::any_of(pins_.begin(), pins_.end(),
+                       [](const auto& p) { return p->highlighted(); });
+}
+
+void PinManager::move_highlighted(int dx, int dy) {
+    for (auto& p : pins_) {
+        if (p->highlighted()) {
+            p->move_by(dx, dy);
+        }
+    }
+}
+
+void PinManager::close_highlighted() {
+    // 延迟到空闲期销毁：调用方可能正处于某个贴图（含 self）的按键处理栈中，
+    // 同步删除会造成 use-after-free
+    Glib::signal_idle().connect_once([this]() {
+        pins_.erase(std::remove_if(pins_.begin(), pins_.end(),
+                                   [](const auto& p) {
+                                       if (!p->highlighted()) {
+                                           return false;
+                                       }
+                                       p->close();
+                                       return true;
+                                   }),
+                    pins_.end());
+    });
 }
 
 std::size_t PinManager::total_decoded_bytes() const noexcept {
