@@ -12,6 +12,7 @@
 #include <gtkmm/overlay.h>
 #include <gtkmm/window.h>
 
+#include <cstddef>
 #include <functional>
 #include <optional>
 #include <string>
@@ -83,7 +84,8 @@ private:
     [[nodiscard]] std::string cursor_color_text() const;
     // 当前用于显示/导出的底图（`` ` `` 切换是否显示截到的鼠标指针）
     [[nodiscard]] const Cairo::RefPtr<Cairo::ImageSurface>& display_surface() const;
-    void query_atspi_targets();
+    [[nodiscard]] std::size_t query_atspi_targets();
+    void clear_snap_hint();
     void refresh_snapshot();
     void apply_refresh(SelectionRefresh refresh);
 
@@ -148,6 +150,7 @@ private:
     int snap_source_mode_ = 0;
     std::vector<services::SnapTarget> window_targets_backup_;
     std::optional<util::RectI> previous_region_;  // R 键恢复的上一次成功选区
+    std::string snap_hint_;                       // Tab 切换吸附模式后的短暂提示
 };
 
 }  // namespace statue::overlay

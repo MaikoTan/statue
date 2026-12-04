@@ -6,6 +6,7 @@
 #include "util/i18n.hpp"
 
 #include <gdk/gdkkeysyms.h>
+#include <glibmm/main.h>
 #include <gtkmm/eventcontrollerkey.h>
 #include <gtkmm/eventcontrollermotion.h>
 #include <gtkmm/eventcontrollerscroll.h>
@@ -577,21 +578,27 @@ SelectionWindow::SelectionWindow(Cairo::RefPtr<Cairo::ImageSurface> snapshot,
             if (active_text_entry_) {
                 return false;
             }
-            // Tab：在两种检测模式间循环：窗口 -> UI 元素(AT-SPI) -> 关闭
+            // Tab：在两种检测模式间循环：窗口 -> UI 元素(AT-SPI)
             if (keyval == GDK_KEY_Tab) {
                 if (snap_source_mode_ == 0) {
                     snap_source_mode_ = 1;
-                    query_atspi_targets();
-                } else if (snap_source_mode_ == 1) {
-                    snap_source_mode_ = 0;
-                    snap_.set_window_targets(window_targets_backup_);
+                    const std::size_t count = query_atspi_targets();
+                    snap_hint_ = count > 0
+                                     ? std::string(_("Element detection")) + ": " +
+                                           std::to_string(count) + _(" elements")
+                                     : std::string(_("Element detection: no elements found"));
                 } else {
                     snap_source_mode_ = 0;
+                    snap_.set_window_targets(window_targets_backup_);
+                    snap_hint_ = _("Window detection");
                 }
                 snap_enabled_ = (snap_source_mode_ != 2);
                 if (!snap_enabled_) {
                     hover_snap_.reset();
                 }
+                // 提示短暂显示，顺带证明 Tab 已被处理（2.5s 后自动消失）
+                Glib::signal_timeout().connect_once(
+                    sigc::mem_fun(*this, &SelectionWindow::clear_snap_hint), 2500);
                 area_.queue_draw();
                 return true;
             }
@@ -1222,6 +1229,23 @@ void SelectionWindow::on_draw(const Cairo::RefPtr<Cairo::Context>& cr, int width
     if (magnifier_ && has_cursor_) {
         draw_magnifier(cr, width, height);
     }
+
+    // Tab 模式提示（窗口/元素检测，元素模式附带目标数量）
+    if (!snap_hint_.empty()) {
+        cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL,
+                             Cairo::ToyFontFace::Weight::BOLD);
+        cr->set_font_size(13.0);
+        Cairo::TextExtents ext;
+        cr->get_text_extents(snap_hint_, ext);
+        const double hint_x = (width - ext.width) / 2.0 - 12.0;
+        const double hint_y = 12.0;
+        cr->set_source_rgba(0.08, 0.10, 0.14, 0.88);
+        cr->rectangle(hint_x, hint_y, ext.width + 24.0, 28.0);
+        cr->fill();
+        cr->set_source_rgba(0.95, 0.97, 1.0, 1.0);
+        cr->move_to(hint_x + 12.0, hint_y + 19.0);
+        cr->show_text(snap_hint_);
+    }
 }
 
 const Cairo::RefPtr<Cairo::ImageSurface>& SelectionWindow::display_surface() const {
@@ -1341,7 +1365,7 @@ void SelectionWindow::draw_magnifier(const Cairo::RefPtr<Cairo::Context>& cr, in
     cr->show_text(cursor_color_text());
 }
 
-void SelectionWindow::query_atspi_targets() {
+std::size_t SelectionWindow::query_atspi_targets() {
     // AT-SPI 元素边界查询：阻塞式遍历可达树，作为 Tab 的实验性检测模式
     // 用快照的真实逻辑尺寸裁剪，避免 AT-SPI root extents 过期导致右侧/底部元素被误裁
     int desk_w = 0;
@@ -1357,7 +1381,14 @@ void SelectionWindow::query_atspi_targets() {
                                      return t.label == "statue-selection";
                                  }),
                   targets.end());
+    const std::size_t count = targets.size();
     snap_.set_window_targets(std::move(targets));
+    return count;
+}
+
+void SelectionWindow::clear_snap_hint() {
+    snap_hint_.clear();
+    area_.queue_draw();
 }
 
 void SelectionWindow::refresh_snapshot() {
