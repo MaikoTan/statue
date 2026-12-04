@@ -8,10 +8,11 @@
 #include <giomm/menu.h>
 #include <giomm/simpleactiongroup.h>
 #include <gtkmm/box.h>
+#include <gtkmm/button.h>
 #include <gtkmm/drawingarea.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/overlay.h>
-#include <gtkmm/popovermenu.h>
+#include <gtkmm/popover.h>
 #include <gtkmm/window.h>
 
 #include <chrono>
@@ -103,7 +104,7 @@ private:
     std::optional<model::DrawCommand> preview_cmd_;
     ElementGizmo gizmo_;
 
-    Gtk::PopoverMenu context_menu_;
+    Gtk::Popover context_menu_;
     Glib::RefPtr<Gio::SimpleActionGroup> action_group_;
 };
 

@@ -16,6 +16,7 @@
 #include <gtkmm/filefilter.h>
 #include <gtkmm/gestureclick.h>
 #include <gtkmm/gesturedrag.h>
+#include <librsvg/rsvg.h>
 
 #include <algorithm>
 #include <cmath>
@@ -524,83 +525,120 @@ PinWindow::~PinWindow() {
 }
 
 void PinWindow::setup_context_menu() {
-    action_group_ = Gio::SimpleActionGroup::create();
+    // 自定义右键菜单：GtkPopoverMenu 对 GMenuItem 的 icon 属性支持不稳定，
+    // 这里直接构造带图标按钮的 Popover，保证图标一定显示。
+    auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 2);
+    box->set_margin(4);
 
-    action_group_->add_action("annotate", [this]() { set_annotating(!annotating_); });
-    action_group_->add_action("copy", [this]() {
-        if (annotating_) {
-            commit_text_input();
-            auto exported = export_annotated_surface();
-            if (exported) {
-                auto png = services::encode_surface_to_png(exported);
-                services::copy_png_to_clipboard(png);
-                return;
-            }
-        }
-        if (png_bytes_.empty()) {
-            if (auto surf = ensure_surface()) {
-                png_bytes_ = services::encode_surface_to_png(surf);
-            }
-        }
-        services::copy_png_to_clipboard(png_bytes_);
-    });
-    action_group_->add_action("save", [this]() { save_to_file_dialog(); });
-    action_group_->add_action("ocr", [this]() {
-        if (manager_ && manager_->callbacks().on_ocr) {
-            if (auto surf = export_annotated_surface()) {
-                manager_->callbacks().on_ocr(std::move(surf));
-            }
-        }
-    });
-    action_group_->add_action("passthrough", [this]() { set_passthrough(!passthrough_); });
-    action_group_->add_action("hide", [this]() { hide(); });
-    action_group_->add_action("destroy", [this]() {
-        if (manager_) {
-            manager_->remove_pin(id_);
-        } else {
-            close();
-        }
-    });
-    insert_action_group("pin", action_group_);
-
-    auto make_item = [](const Glib::ustring& label,
-                        const Glib::ustring& action,
-                        const char* icon_file = nullptr,
-                        const Glib::ustring& accel = {}) {
-        auto item = Gio::MenuItem::create(label, action);
-        if (icon_file && *icon_file) {
-            // 使用项目自带 SVG，避免依赖用户当前 GTK 图标主题
-            const auto path = resolve_icon_path(icon_file);
-            if (!path.empty()) {
-                auto file = Gio::File::create_for_path(path);
-                // glibmm 的 FileIcon::create() 无参，走 C API 构造后 wrap
-                item->set_icon(Glib::wrap(g_file_icon_new(file->gobj()), true));
-            }
-        }
-        if (!accel.empty()) {
-            item->set_attribute_value("accel", Glib::Variant<Glib::ustring>::create(accel));
-        }
-        return item;
+    struct ItemDef {
+        const char* label;
+        const char* icon_file;
+        const char* accel;
+        std::function<void()> action;
+    };
+    const std::vector<ItemDef> items = {
+        {_("Annotate"), "menu-annotate.svg", nullptr,
+         [this]() { set_annotating(!annotating_); }},
+        {_("Recognize Text"), "menu-ocr.svg", nullptr,
+         [this]() {
+             if (manager_ && manager_->callbacks().on_ocr) {
+                 if (auto surf = export_annotated_surface()) {
+                     manager_->callbacks().on_ocr(std::move(surf));
+                 }
+             }
+         }},
+        {_("Copy Image"), "menu-copy.svg", "<Control>c",
+         [this]() {
+             if (annotating_) {
+                 commit_text_input();
+                 if (auto exported = export_annotated_surface()) {
+                     auto png = services::encode_surface_to_png(exported);
+                     services::copy_png_to_clipboard(png);
+                     return;
+                 }
+             }
+             if (png_bytes_.empty()) {
+                 if (auto surf = ensure_surface()) {
+                     png_bytes_ = services::encode_surface_to_png(surf);
+                 }
+             }
+             services::copy_png_to_clipboard(png_bytes_);
+         }},
+        {_("Save As..."), "menu-save.svg", nullptr,
+         [this]() { save_to_file_dialog(); }},
+        {_("Click-through"), "menu-passthrough.svg", "p",
+         [this]() { set_passthrough(!passthrough_); }},
+        {_("Hide Pin"), "menu-hide.svg", nullptr,
+         [this]() { hide(); }},
+        {_("Close Pin"), "menu-close.svg", "Escape",
+         [this]() {
+             if (manager_) {
+                 manager_->remove_pin(id_);
+             } else {
+                 close();
+             }
+         }},
     };
 
-    auto menu = Gio::Menu::create();
-    auto sec_edit = Gio::Menu::create();
-    sec_edit->append_item(make_item(_("Annotate"), "pin.annotate", "menu-annotate.svg"));
-    sec_edit->append_item(make_item(_("Recognize Text"), "pin.ocr", "menu-ocr.svg"));
-    menu->append_section(sec_edit);
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        const auto& def = items[i];
+        if (i == 2 || i == 5) {
+            box->append(*Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::HORIZONTAL));
+        }
 
-    auto sec_io = Gio::Menu::create();
-    sec_io->append_item(make_item(_("Copy Image"), "pin.copy", "menu-copy.svg", "<Control>c"));
-    sec_io->append_item(make_item(_("Save As..."), "pin.save", "menu-save.svg"));
-    sec_io->append_item(make_item(_("Click-through"), "pin.passthrough", "menu-passthrough.svg", "p"));
-    menu->append_section(sec_io);
+        auto* btn = Gtk::make_managed<Gtk::Button>();
+        auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+        row->set_margin_start(4);
+        row->set_margin_end(4);
 
-    auto sec_win = Gio::Menu::create();
-    sec_win->append_item(make_item(_("Hide Pin"), "pin.hide", "menu-hide.svg"));
-    sec_win->append_item(make_item(_("Close Pin"), "pin.destroy", "menu-close.svg", "Escape"));
-    menu->append_section(sec_win);
+        // 使用项目自带 SVG 绘制图标，完全不依赖系统图标主题
+        auto* icon = Gtk::make_managed<Gtk::DrawingArea>();
+        icon->set_content_width(16);
+        icon->set_content_height(16);
+        icon->set_halign(Gtk::Align::CENTER);
+        icon->set_valign(Gtk::Align::CENTER);
+        const std::string icon_path = resolve_icon_path(def.icon_file);
+        icon->set_draw_func([icon_path](const Cairo::RefPtr<Cairo::Context>& cr, int w, int h) {
+            if (icon_path.empty()) {
+                return;
+            }
+            GError* err = nullptr;
+            RsvgHandle* handle = rsvg_handle_new_from_file(icon_path.c_str(), &err);
+            if (err) {
+                g_error_free(err);
+            }
+            if (!handle) {
+                return;
+            }
+            RsvgRectangle viewport{0.0, 0.0, static_cast<double>(w), static_cast<double>(h)};
+            rsvg_handle_render_document(handle, cr->cobj(), &viewport, nullptr);
+            g_object_unref(handle);
+        });
+        row->append(*icon);
 
-    context_menu_.set_menu_model(menu);
+        auto* label_box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 12);
+        label_box->set_hexpand(true);
+        auto* label = Gtk::make_managed<Gtk::Label>(def.label);
+        label->set_halign(Gtk::Align::START);
+        label_box->append(*label);
+        if (def.accel) {
+            auto* accel_label = Gtk::make_managed<Gtk::Label>(def.accel);
+            accel_label->add_css_class("dim-label");
+            accel_label->set_halign(Gtk::Align::END);
+            accel_label->set_hexpand(true);
+            label_box->append(*accel_label);
+        }
+        row->append(*label_box);
+        btn->set_child(*row);
+        btn->set_css_classes({"flat"});
+        btn->signal_clicked().connect([this, action = def.action]() {
+            context_menu_.popdown();
+            action();
+        });
+        box->append(*btn);
+    }
+
+    context_menu_.set_child(*box);
     context_menu_.set_parent(area_);
     context_menu_.set_has_arrow(false);
 }
